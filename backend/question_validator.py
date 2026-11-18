@@ -31,6 +31,10 @@ FIELD_TYPES = {
 def parse_jsonl(jsonl_text):
     questions = []
 
+    # JSONL 입력이 비어 있는지 검사
+    if not jsonl_text.strip():
+        raise ValueError("JSONL 입력이 비어 있습니다.")
+
     for line_number, line in enumerate(jsonl_text.splitlines(), start=1):
         if not line.strip():
             raise ValueError(f"{line_number}번째 줄: 빈 줄입니다.")
@@ -279,4 +283,5 @@ if __name__ == "__main__":
     # 모든 검증을 통과한 경우에만 출력
     print(f"모든 문제 검증 통과! 총 {len(result)}개")
 
+    
 
