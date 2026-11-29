@@ -1,7 +1,9 @@
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
 from backend.materials import MaterialError, material_error_response, router as materials_router
@@ -18,6 +20,9 @@ app.include_router(question_router)
 app.include_router(game_router)
 app.add_exception_handler(MaterialError, material_error_response)
 
+# 빌드한 화면(frontend/dist)이 있으면 같은 주소에서 함께 연다. start-questudy.bat이 빌드한 뒤 서버를 켠다.
+FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+
 
 class SampleRequest(BaseModel):
     message: Annotated[
@@ -31,7 +36,10 @@ class SampleResponse(BaseModel):
 
 
 @app.get("/", include_in_schema=False)
-def index() -> RedirectResponse:
+def index() -> Response:
+    page = FRONTEND_DIST / "index.html"
+    if page.is_file():
+        return FileResponse(page)
     return RedirectResponse(url="/docs")
 
 
@@ -43,3 +51,8 @@ def health() -> dict[str, str]:
 @app.post("/api/sample", tags=["샘플"], summary="문자열 입력 검증", response_model=SampleResponse)
 def sample(body: SampleRequest) -> SampleResponse:
     return SampleResponse(message=body.message)
+
+
+if (FRONTEND_DIST / "index.html").is_file():
+    # API·문서 경로가 먼저 등록되어 있으므로 나머지 경로(그림·스크립트)만 여기로 온다.
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST), name="frontend")

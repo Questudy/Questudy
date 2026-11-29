@@ -51,15 +51,18 @@ if not log.handlers:
     log.setLevel(logging.INFO)
     log.propagate = False
 MAPS_DIR = Path(__file__).resolve().parents[1] / ".local" / "maps"
+JOBS_DIR = Path(__file__).resolve().parents[1] / ".local" / "jobs"
 
 Difficulty = Literal["easy", "normal", "hard"]
 DIFFICULTY: dict[str, tuple[str, int]] = {
     # 화면 표시(Figma 03-2: 쉬움·보통·어려움) → (QS-6 문제 난이도, 엔진 지도 난이도 1~10)
-    # 엔진 값 3·5·8은 이번 통합에서 정한 임시 매핑이다 (팀 확인 필요).
-    "easy": ("하", 3),
-    "normal": ("중", 5),
-    "hard": ("상", 8),
+    # 지도 난이도는 상·중·하 3단계(팀 결정). 화면 이름은 Figma 03-2를 따른다.
+    "easy": ("하", 1),
+    "normal": ("중", 2),
+    "hard": ("상", 3),
 }
+IDLE_LIMIT = 120.0
+"""플레이 시간을 셀 때 행동 하나 사이에 인정하는 최대 간격(초). 나가 있던 시간은 세지 않는다."""
 QUESTIONS_PER_NODE = 2.5
 """엔진 기준 노드당 평균 몬스터 수 (GameConfig.target_enemies_per_node)."""
 MAX_QUESTIONS = 30
@@ -82,6 +85,8 @@ class MapMeta(BaseModel):
     material_id: str | None = None
     difficulty: Difficulty
     favorite: bool = False
+    play_seconds: float = 0.0
+    """플레이한 시간(초). 행동 사이 간격을 더하되, 오래 쉰 간격은 IDLE_LIMIT까지만 센다."""
     created_at: float
     updated_at: float
 
@@ -169,6 +174,7 @@ def _summary(game_map: GameMap, state: PlayState, meta: MapMeta) -> dict:
         "player": {"hp": state.hp, "maxHp": state.max_hp},
         "createdAt": meta.created_at,
         "updatedAt": meta.updated_at,
+        "playSeconds": round(meta.play_seconds),
     }
 
 
@@ -199,10 +205,39 @@ class Job(BaseModel):
     error: dict | None = None
     node_count: int | None = None
     question_count: int | None = None
+    """만들 문제 수 (목표)."""
+    questions_done: int = 0
+    """지금까지 검사를 통과한 문제 수. 묶음이 끝날 때마다 늘어난다."""
+    title: str = ""
+    updated_at: float = 0.0
 
 
 _jobs: dict[str, Job] = {}
 _jobs_lock = threading.Lock()
+
+
+def _save_job(job: Job) -> None:
+    job.updated_at = time.time()
+    try:
+        MapStore._write(JOBS_DIR / f"{job.job_id}.json", job.model_dump_json())
+    except OSError:
+        log.warning("작업 상태 저장 실패 job=%s", job.job_id[:8])
+
+
+def _load_job(job_id: str) -> Job | None:
+    """메모리에 없으면 저장된 작업을 읽는다. 서버가 꺼지기 전에 진행 중이던 작업은 '중단됨'으로 바꾼다."""
+    if not job_id.isalnum():
+        return None
+    try:
+        job = Job.model_validate_json((JOBS_DIR / f"{job_id}.json").read_bytes())
+    except (OSError, ValueError):
+        return None
+    if job.status == "running":
+        job.status = "failed"
+        job.error = {"code": "interrupted", "stage": job.stage,
+                     "message": "서버가 다시 켜지면서 지도 만들기가 멈췄어요. 다시 시도해 주세요."}
+        _save_job(job)
+    return job
 
 
 def _llm_caller() -> Callable[[str], str]:
@@ -214,39 +249,47 @@ def _llm_caller() -> Callable[[str], str]:
         session = question_api.session
         if not question_api.ensure_session():  # 만료됐으면 저장된 리프레시 토큰으로 갱신한다
             raise _error(401, "auth_required", "문제를 만들려면 ChatGPT 로그인이 필요해요.")
-        token, model = session["access_token"], session["models"][0]
+        token, model = session["access_token"], question_api.preferred_model()
     return lambda prompt: call_llm(prompt, token, model)
 
 
 def _run_generation(job: Job, material_id: UUID, title: str, difficulty: Difficulty, file_name: str,
                     page_count: int, page_texts: dict[int, str], llm: Callable[[str], str], files: list[MaterialFile]) -> None:
-    from backend.question_generator import estimate_scope, generate_questions
+    from backend.generation import GenerationError, estimate, generate
 
     def update(**fields) -> None:
         with _jobs_lock:
             for k, v in fields.items():
                 setattr(job, k, v)
+            _save_job(job)
 
     level = DIFFICULTY[difficulty][0]
+    started = time.perf_counter()
     log.info("시작 job=%s 쪽수=%d 글자 있는 쪽=%d 난이도=%s", job.job_id[:8], page_count, len(page_texts), level)
     try:
         update(stage="scope")
-        scope = estimate_scope(str(material_id), page_texts, level, llm)
-        log.info("범위 산정 job=%s 생성 가능=%s 노드=%s", job.job_id[:8], scope["can_generate"], scope["recommended_node_count"])
+        scope = estimate(str(material_id), page_texts, level, llm)
+        log.info("범위 산정 job=%s 생성 가능=%s 노드=%s (%.0f초)", job.job_id[:8], scope["can_generate"],
+                 scope["recommended_node_count"], time.perf_counter() - started)
         if not scope["can_generate"]:
             update(status="failed", error={"code": "insufficient_material", "message": scope["reason"]})
             return
         # 엔진은 노드당 몬스터 2~3마리로 지도를 만든다. LLM이 산정한 노드 수에 맞춰 문제 수를 정한다.
         count = max(2, min(MAX_QUESTIONS, round(scope["recommended_node_count"] * QUESTIONS_PER_NODE)))
         update(stage="questions", node_count=scope["recommended_node_count"], question_count=count)
-        questions = generate_questions(str(material_id), page_count, page_texts, count, level, llm)
-        update(stage="map")
+        questions = generate(str(material_id), page_count, page_texts, count, level, llm,
+                             on_progress=lambda done: update(questions_done=min(done, count)))
+        update(stage="map", questions_done=len(questions))
         data = {"document_id": str(material_id), "title": title, "file_name": file_name,
                 "page_count": page_count, "questions": questions}
         map_id = _build_and_store(data, title, difficulty, file_name=file_name, page_count=page_count,
                                   material_id=str(material_id), page_texts=page_texts, files=files)
         update(status="done", stage="done", map_id=map_id)
-        log.info("완료 job=%s 지도=%s 문제=%d", job.job_id[:8], map_id, len(questions))
+        log.info("완료 job=%s 지도=%s 문제=%d/%d (%.0f초)", job.job_id[:8], map_id, len(questions), count,
+                 time.perf_counter() - started)
+    except GenerationError as exc:
+        log.warning("실패 job=%s 단계=%s %s", job.job_id[:8], job.stage, exc.detail)
+        update(status="failed", error={"code": exc.code, "stage": job.stage, "detail": exc.detail[:300], "message": exc.message})
     except (QuestionDataError, MapGenerationError, ValueError) as exc:
         detail = _brief(exc)
         log.warning("실패 job=%s 단계=%s 검사 오류 %s", job.job_id[:8], job.stage, detail)
@@ -274,16 +317,17 @@ class GenerateRequest(BaseModel):
     file_name: str = Field(default="", max_length=255)
 
 
-@router.post("/generate", status_code=202, summary="PDF 자료로 지도 만들기 시작 (LLM 2회 호출)")
+@router.post("/generate", status_code=202, summary="PDF 자료로 지도 만들기 시작 (범위 산정 1회 + 묶음별 문제 생성)")
 def start_generation(body: GenerateRequest) -> dict:
     _, material = load_material(body.material_id)
     page_texts = {p.page_number: p.text for p in material.pages if p.text_status == "extracted" and p.text.strip()}
     if not page_texts:
         raise _error(422, "no_text", "PDF에서 글자를 찾지 못했어요. 글자를 선택할 수 있는 PDF를 올려 주세요.")
     llm = _llm_caller()
-    job = Job(job_id=uuid.uuid4().hex)
+    job = Job(job_id=uuid.uuid4().hex, title=body.title)
     with _jobs_lock:
         _jobs[job.job_id] = job
+        _save_job(job)
     threading.Thread(
         target=_run_generation,
         args=(job, body.material_id, body.title, body.difficulty, body.file_name, material.page_count, page_texts, llm,
@@ -296,7 +340,7 @@ def start_generation(body: GenerateRequest) -> dict:
 @router.get("/jobs/{job_id}", summary="지도 만들기 진행 상태")
 def generation_status(job_id: str) -> dict:
     with _jobs_lock:
-        job = _jobs.get(job_id)
+        job = _jobs.get(job_id) or _load_job(job_id)
         if job is None:
             raise _error(404, "job_not_found", "진행 중인 지도 만들기를 찾을 수 없어요.")
         return job.model_dump()
@@ -359,8 +403,29 @@ def update_map(map_id: str, body: MapPatch) -> dict:
 
 @router.delete("/{map_id}", status_code=204, summary="지도 삭제")
 def delete_map(map_id: str) -> None:
+    """지도와 진행 기록을 지운다. 그 지도를 만든 PDF는 다른 지도가 쓰지 않을 때만 함께 지운다."""
     with store.lock:
+        material_id = store.meta(map_id).material_id
         store.delete(map_id)
+        if material_id and not any(_uses(other, material_id) for other in store.all()):
+            _delete_material(material_id)
+
+
+def _uses(map_id: str, material_id: str) -> bool:
+    try:
+        return store.meta(map_id).material_id == material_id
+    except HTTPException:
+        return False
+
+
+def _delete_material(material_id: str) -> None:
+    from backend import materials
+
+    try:
+        folder = materials.MATERIALS_DIR / str(UUID(material_id))
+    except ValueError:
+        return
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- 플레이
@@ -396,6 +461,7 @@ def act(map_id: str, action: Annotated[dict, Body(examples=[
             raise HTTPException(422, {"code": "invalid_action", "message": "행동 형식이 올바르지 않아요.",
                                       "errors": json.loads(exc.json())}) from None
         try:
+            meta.play_seconds += min(max(0.0, time.time() - meta.updated_at), IDLE_LIMIT)
             store.save_state(result.state, meta)
         except OSError:
             raise _error(500, "storage_failed", "진행 상태를 저장하지 못했어요. 다시 시도해 주세요.") from None

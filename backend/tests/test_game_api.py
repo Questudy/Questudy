@@ -15,6 +15,7 @@ FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(materials, "MATERIALS_DIR", tmp_path / "materials")
     monkeypatch.setattr(game_api, "store", game_api.MapStore(tmp_path / "maps"))
+    monkeypatch.setattr(game_api, "JOBS_DIR", tmp_path / "jobs")
     # 이 컴퓨터에 저장된 실제 ChatGPT 로그인을 테스트가 쓰지 않도록 비워 둔다
     monkeypatch.setattr(auth_store, "AUTH_FILE", tmp_path / "auth" / "chatgpt.json")
     monkeypatch.setattr(question_api, "session", {})
@@ -176,3 +177,37 @@ def test_generate_requires_text_and_login(client):
     text = upload_fixture(client)
     response = client.post("/api/maps/generate", json={"material_id": text["material_id"], "title": "글", "difficulty": "easy"})
     assert response.status_code == 401 and response.json()["detail"]["code"] == "auth_required"
+
+
+def test_job_survives_restart_and_interrupted_job_is_reported(client, monkeypatch):
+    job = game_api.Job(job_id="abc123", title="중단된 지도", stage="questions")
+    game_api._save_job(job)
+    body = client.get("/api/maps/jobs/abc123").json()
+    assert body["status"] == "failed" and body["error"]["code"] == "interrupted" and body["title"] == "중단된 지도"
+    assert client.get("/api/maps/jobs/..%2Fx").status_code == 404
+
+
+def test_progress_is_reported_while_questions_are_made(client, monkeypatch):
+    material = upload_fixture(client)
+    llm, _ = fake_llm(material, nodes=2)
+    monkeypatch.setattr(game_api, "_llm_caller", lambda: llm)
+    job_id = client.post("/api/maps/generate", json={
+        "material_id": material["material_id"], "title": "진행 표시", "difficulty": "hard",
+    }).json()["job_id"]
+    job = wait_job(client, job_id)
+    assert job["status"] == "done" and job["questions_done"] == job["question_count"] == 5
+    snapshot = client.get(f"/api/maps/{job['map_id']}").json()
+    assert snapshot["difficulty"] == {"level": 3, "max": 3, "label": "상"}
+
+
+def test_deleting_the_last_map_of_a_pdf_also_removes_the_pdf(client, monkeypatch):
+    material = upload_fixture(client)
+    monkeypatch.setattr(game_api, "_llm_caller", lambda: fake_llm(material, nodes=1)[0])  # 작업마다 새 가짜 LLM
+    body = {"material_id": material["material_id"], "title": "같은 자료", "difficulty": "easy"}
+    first = wait_job(client, client.post("/api/maps/generate", json=body).json()["job_id"])["map_id"]
+    second = wait_job(client, client.post("/api/maps/generate", json=body).json()["job_id"])["map_id"]
+    folder = materials.MATERIALS_DIR / material["material_id"]
+    assert client.delete(f"/api/maps/{first}").status_code == 204
+    assert folder.is_dir()  # 다른 지도가 아직 쓰고 있다
+    assert client.delete(f"/api/maps/{second}").status_code == 204
+    assert not folder.exists()

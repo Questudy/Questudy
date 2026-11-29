@@ -10,7 +10,10 @@ def client():
         yield client
 
 
-def test_health_and_docs(client):
+def test_health_and_docs(client, monkeypatch, tmp_path):
+    from backend import main
+
+    monkeypatch.setattr(main, "FRONTEND_DIST", tmp_path / "no-build")
     assert client.get("/api/health").json() == {"status": "ok"}
     assert client.get("/", follow_redirects=False).headers["location"] == "/docs"
     assert client.get("/docs").status_code == 200
@@ -47,3 +50,12 @@ def test_sample_rejects_malformed_json(client):
     )
     assert response.status_code == 422
     assert response.json()["detail"][0]["type"] == "json_invalid"
+
+
+def test_root_serves_built_frontend_when_present(client, monkeypatch, tmp_path):
+    from backend import main
+
+    (tmp_path / "index.html").write_text("<!doctype html><title>Questudy</title>", encoding="utf-8")
+    monkeypatch.setattr(main, "FRONTEND_DIST", tmp_path)
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 200 and "Questudy" in response.text

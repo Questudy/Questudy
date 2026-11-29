@@ -16,7 +16,8 @@ AUTH_FILE = Path(__file__).resolve().parents[1] / ".local" / "auth" / "chatgpt.j
 EXPIRY_MARGIN = 60
 """만료 직전 토큰으로 긴 LLM 호출을 시작하지 않도록 둔 여유(초)."""
 
-FIELDS = ("access_token", "refresh_token", "client_id", "expires_at", "models")
+FIELDS = ("access_token", "refresh_token", "client_id", "expires_at", "models", "model")
+"""model: 설정 화면에서 고른 모델. 없으면 목록의 첫 모델을 쓴다."""
 
 
 def load():

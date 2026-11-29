@@ -35,6 +35,17 @@ def ensure_session():
     return False
 
 
+# 문제 생성에 쓸 모델: 설정에서 고른 모델, 없거나 목록에 없으면 목록의 첫 모델. session_lock 안에서 부른다.
+def preferred_model():
+    models = session.get("models") or []
+    chosen = session.get("model")
+    return chosen if chosen in models else (models[0] if models else None)
+
+
+class ModelChoice(BaseModel):
+    model: str
+
+
 # 문제 생성 요청 데이터
 class QuestionGenerateRequest(BaseModel):
     material_id: UUID
@@ -118,7 +129,10 @@ def auth_login():
 @router.get("/auth/status", tags=["인증"])
 def auth_status():
     with session_lock:
-        return {"authenticated": ensure_session()}
+        authenticated = ensure_session()
+        if not authenticated:
+            return {"authenticated": False}
+        return {"authenticated": True, "models": session["models"], "model": preferred_model()}
 
 
 # 사용 가능한 모델 목록 조회
@@ -131,6 +145,18 @@ def models():
             "models": current["models"],
             "default_model": current["models"][0]
         }
+
+
+# 문제 생성에 쓸 모델 고르기 (설정 화면). 로그인 정보와 함께 저장한다.
+@router.put("/auth/model", tags=["인증"])
+def choose_model(body: ModelChoice):
+    with session_lock:
+        current = require_session()
+        if body.model not in current["models"]:
+            raise HTTPException(status_code=400, detail="사용할 수 없는 모델입니다.")
+        current["model"] = body.model
+        auth_store.save(current)
+        return {"model": body.model}
 
 
 # 로그아웃
@@ -153,7 +179,7 @@ def generate(body: QuestionGenerateRequest):
         access_token = current["access_token"]
         available_models = current["models"]
 
-        model = body.model or available_models[0]
+        model = body.model or preferred_model()
 
         if model not in available_models:
             raise HTTPException(
