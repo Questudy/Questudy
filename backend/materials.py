@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
@@ -18,6 +18,7 @@ router = APIRouter(prefix="/api/materials", tags=["학습 자료"])
 MATERIALS_DIR = Path(__file__).resolve().parents[1] / ".local" / "materials"
 MAX_BYTES = 10 * 1024 * 1024
 MAX_PAGES = 100
+MAX_FILES = 5  # 여러 개 업로드(POST /api/materials/batch)의 요청당 PDF 수. 임시값 (쪽수·용량 한도는 파일마다)
 
 # 파서 경고에는 업로드한 문서의 문자열이나 바이트가 포함될 수 있다.
 pdf_logger = logging.getLogger("pypdf")
@@ -43,14 +44,15 @@ class ErrorResponse(BaseModel):
 
 
 class MaterialError(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, **extra: object):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.extra = extra  # 여러 개 업로드에서 실패한 파일 위치(file_index, file_name)
 
 
 async def material_error_response(request: Request, exc: MaterialError) -> JSONResponse:
-    return JSONResponse({"code": exc.code, "message": str(exc)}, status_code=exc.status)
+    return JSONResponse({"code": exc.code, "message": str(exc), **exc.extra}, status_code=exc.status)
 
 
 class SingleFileParser(MultiPartParser):
@@ -62,6 +64,27 @@ class SingleFileParser(MultiPartParser):
         self.received += end - start
         if self.received > MAX_BYTES:
             raise MaterialError(413, "limit_exceeded", "파일 용량은 10 MiB 이하여야 합니다.")
+        super().on_part_data(data, start, end)
+
+
+class MultiFileParser(MultiPartParser):
+    """PDF 여러 개: 파일마다 수신 바이트를 따로 세어 한도를 넘으면 바로 멈춘다."""
+
+    part_number = 0
+    part_received = 0
+
+    def on_part_begin(self) -> None:
+        super().on_part_begin()
+        self.part_number += 1
+        self.part_received = 0
+
+    def on_part_data(self, data: bytes, start: int, end: int) -> None:
+        self.part_received += end - start
+        if self.part_received > MAX_BYTES:
+            raise MaterialError(
+                413, "limit_exceeded", f"{self.part_number}번째 파일: 파일 용량은 10 MiB 이하여야 합니다.",
+                file_index=self.part_number - 1,
+            )
         super().on_part_data(data, start, end)
 
 
@@ -112,6 +135,62 @@ def store_material(upload: UploadFile) -> Material:
     return material
 
 
+class MaterialFile(BaseModel):
+    file_name: str
+    first_page: int  # 합친 자료에서 이 파일이 시작하는 쪽번호
+    page_count: int
+
+
+class CombinedMaterial(Material):
+    """PDF 여러 개를 한 자료로 합친 결과. 쪽번호는 파일 순서대로 이어진다 (두 번째 파일의 1쪽 = 첫 파일 쪽수 + 1)."""
+
+    files: list[MaterialFile]
+
+
+def store_combined_material(uploads: list[UploadFile]) -> CombinedMaterial:
+    """PDF 여러 개를 올린 순서대로 이어 붙여 자료 하나로 저장한다. 원본도 한 PDF로 합쳐 보관한다.
+
+    검사(형식·암호·쪽수·추출)는 파일마다 store_material과 같게 하고, 실패하면 몇 번째 파일인지 알려 준다.
+    하나라도 실패하면 아무것도 저장하지 않는다.
+    """
+    pages: list[PageText] = []
+    files: list[MaterialFile] = []
+    writer = PdfWriter()
+    for index, upload in enumerate(uploads):
+        name = upload.filename or ""
+        source = upload.file
+        try:
+            # store_material과 같은 형식 검사
+            if not name.lower().endswith(".pdf") or source.read(5) != b"%PDF-":
+                raise MaterialError(415, "unsupported_format", "PDF 형식의 파일을 선택해 주세요.")
+            source.seek(0)
+            file_pages = extract_pages(source)
+            source.seek(0)
+            try:
+                writer.append(source)
+            except Exception as exc:  # 텍스트는 읽혀도 합치기에 실패하는 손상 파일
+                raise MaterialError(422, "unreadable_pdf", "PDF 페이지를 열 수 없습니다. 원본을 확인해 주세요.") from exc
+        except MaterialError as exc:
+            raise MaterialError(
+                exc.status, exc.code, f"{index + 1}번째 파일({name}): {exc}", file_index=index, file_name=name,
+            ) from exc
+        offset = len(pages)
+        pages.extend(
+            PageText(page_number=offset + page.page_number, text=page.text, text_status=page.text_status)
+            for page in file_pages
+        )
+        files.append(MaterialFile(file_name=name, first_page=offset + 1, page_count=len(file_pages)))
+    material = CombinedMaterial(material_id=uuid4(), page_count=len(pages), pages=pages, files=files)
+    MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=MATERIALS_DIR) as staging:
+        directory = Path(staging)
+        with (directory / "source.pdf").open("wb") as target:
+            writer.write(target)
+        (directory / "pages.json").write_text(material.model_dump_json(), encoding="utf-8")
+        directory.rename(MATERIALS_DIR / str(material.material_id))
+    return material
+
+
 def load_material(material_id: UUID) -> tuple[Path, Material]:
     directory = MATERIALS_DIR / str(material_id)
     if not directory.is_dir():
@@ -146,6 +225,42 @@ async def upload_material(request: Request) -> Material:
             if not isinstance(upload, UploadFile):
                 raise count_error
             return await run_in_threadpool(store_material, upload)
+        finally:
+            await form.close()
+    except MultiPartException as exc:
+        raise count_error from exc
+    except OSError as exc:
+        raise MaterialError(500, "storage_failed", "자료를 저장하지 못했습니다. 다시 시도해 주세요.") from exc
+
+
+@router.post(
+    "/batch", summary="PDF 여러 개를 한 자료로 업로드", status_code=201,
+    description=f"files 필드에 PDF를 1~{MAX_FILES}개 올리면 올린 순서대로 이어 붙여 자료 하나(material_id 하나)로 "
+    "저장한다. 쪽번호는 파일을 넘어 이어지고(files[].first_page로 각 파일의 시작 쪽을 알 수 있음), 원본도 한 PDF로 "
+    "합쳐 GET /api/materials/{material_id}/source로 볼 수 있다. 파일마다 10 MiB·100쪽 이하. "
+    "하나라도 실패하면 아무것도 저장하지 않으며, 오류에 실패한 파일의 위치(file_index, 0부터)와 이름(file_name)을 "
+    "함께 돌려준다.",
+    responses={status: {"model": ErrorResponse} for status in (413, 415, 422, 500)},
+    openapi_extra={"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+        "type": "object", "required": ["files"],
+        "properties": {"files": {
+            "type": "array", "items": {"type": "string", "format": "binary"},
+            "description": f"PDF 1~{MAX_FILES}개 (파일마다 10 MiB, 100쪽 이하)",
+        }},
+    }}}}},
+)
+async def upload_materials(request: Request) -> CombinedMaterial:
+    count_error = MaterialError(422, "invalid_file_count", f"files 필드에 PDF를 1~{MAX_FILES}개 올려 주세요.")
+    if request.headers.get("content-type", "").partition(";")[0].lower() != "multipart/form-data":
+        raise count_error
+    parser = MultiFileParser(request.headers, request.stream(), max_files=MAX_FILES, max_fields=0)
+    try:
+        form = await parser.parse()
+        try:
+            uploads = form.getlist("files")
+            if not uploads or len(uploads) != len(form.multi_items()) or not all(isinstance(u, UploadFile) for u in uploads):
+                raise count_error
+            return await run_in_threadpool(store_combined_material, uploads)
         finally:
             await form.close()
     except MultiPartException as exc:

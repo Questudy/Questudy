@@ -18,6 +18,7 @@
   button:disabled { opacity:.45; cursor:default; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   .spacer { flex:1; }
+  #mapSelect { max-width:260px; }
   main { display:grid; grid-template-columns: minmax(0,1fr) 400px; gap:12px; padding:12px 16px; }
   @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
   #mapPane { background:var(--panel); border:1px solid var(--line); border-radius:12px; min-height:520px; overflow:hidden; position:relative; }
@@ -81,6 +82,7 @@
   <button id="bigBtn" title="가짜 문제로 큰 지도를 만들어 지도·규칙만 확인">테스트용 큰 지도</button>
   <a href="/api/engine/sample-questions" download="sample_questions.jsonl"><button type="button" title="AI 담당자에게 공유할 입력 형식 예시">예시 JSON 받기</button></a>
   <label class="chip" title="QS-5 검사에 걸린 문제만 빼고 지도를 만든다"><input id="skipInvalid" type="checkbox"> 잘못된 문제는 빼고 만들기</label>
+  <label><button id="pdfBtn" title="PDF를 최대 5개까지 한 자료로 합쳐 올려 텍스트를 추출하고, 원문으로 만든 테스트 문제로 지도를 만들어 봐요 (AI 아님)">PDF 올리기</button><input id="pdfInput" type="file" accept=".pdf,application/pdf" multiple hidden></label>
   <label><button id="jsonBtn" class="primary">AI 결과 JSON 올리기</button><input id="jsonInput" type="file" accept=".json,.jsonl,.ndjson,.txt,application/json" hidden></label>
 </header>
 
@@ -89,7 +91,7 @@
 <main>
   <div id="mapPane">
     <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>
-    <div id="empty"><div><b>샘플 지도 만들기</b>로 바로 플레이하거나,<br>AI가 만든 문제 파일(QS-5 형식 JSONL·JSON)을 <b>AI 결과 JSON 올리기</b>로 올려 주세요.<br>지도를 만들 때 <b>난이도(1~10)</b>를 고르게 돼요.<br><span class="muted">형식은 <b>예시 JSON 받기</b>로 받은 파일을 참고하세요.</span></div></div>
+    <div id="empty"><div><b>샘플 지도 만들기</b>로 바로 플레이하거나,<br>AI가 만든 문제 파일(QS-5 형식 JSONL·JSON)을 <b>AI 결과 JSON 올리기</b>로 올려 주세요.<br><b>PDF 올리기</b>로 내 PDF를 테스트 문제로 바로 시험해 볼 수도 있어요.<br>지도를 만들 때 <b>난이도(1~10)</b>를 고르게 돼요.<br><span class="muted">형식은 <b>예시 JSON 받기</b>로 받은 파일을 참고하세요.</span></div></div>
   </div>
   <aside>
     <div class="card" id="playerCard"></div>
@@ -144,7 +146,7 @@ async function api(path, options = {}) {
   const res = await fetch(path, options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const detail = data.detail || {};
+    const detail = data.detail || data;  // QS-4 오류는 detail 없이 {code, message}
     throw new Error(detail.message || (typeof detail === "string" ? detail : `요청 실패 (${res.status})`));
   }
   return data;
@@ -287,8 +289,53 @@ function showNotice(n) {
   box.style.display = "block";
   const children = [el("div", {}, el("b", { style: n.bad ? "color:var(--bad)" : "" }, n.title)), el("div", { class: "muted" }, n.message)];
   if (n.issues?.length) children.push(el("ul", {}, n.issues.map((i) => el("li", {}, `${i.where || ""}${i.question_id ? ` (문제 ID: ${i.question_id})` : ""} — ${i.message}`))));
-  children.push(el("div", { class: "row", style: "margin-top:8px" }, el("button", { onclick: () => showNotice(null) }, "닫기")));
+  if (n.body) children.push(n.body);
+  children.push(el("div", { class: "row", style: "margin-top:8px" }, n.actions || [], el("button", { onclick: () => showNotice(null) }, "닫기")));
   box.replaceChildren(...children);
+}
+
+// ------------------------------------------------------------------ PDF (테스트용)
+async function uploadPdfs(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  const form = new FormData();
+  files.forEach((f) => form.append("files", f, f.name));
+  showNotice({ title: `PDF ${files.length}개를 올리는 중…`, message: "한 자료로 합쳐 텍스트를 추출하고 있어요." });
+  const res = await fetch("/api/materials/batch", { method: "POST", body: form });
+  const m = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const hint = res.status === 404 ? " 엔진 서버를 껐다가 다시 켜 주세요 (예전 코드로 실행 중일 수 있어요)." : "";
+    showNotice({ title: "PDF를 올리지 못했어요", message: (m.message || `요청 실패 (${res.status})`) + hint, bad: true });
+    return;
+  }
+  // PDF 여러 개를 자료 하나로 합친다 (실제 서비스 방식). 쪽번호는 파일을 넘어 이어진다.
+  const label = { extracted: "추출", no_text: "글자 없음", extraction_failed: "추출 실패" };
+  const rows = m.files.map((f) => {
+    const counts = {};
+    m.pages.slice(f.first_page - 1, f.first_page - 1 + f.page_count).forEach((p) => { counts[p.text_status] = (counts[p.text_status] || 0) + 1; });
+    const status = Object.entries(counts).map(([k, v]) => `${label[k] || k} ${v}쪽`).join(" · ");
+    const range = f.page_count > 1 ? `${f.first_page}–${f.first_page + f.page_count - 1}쪽` : `${f.first_page}쪽`;
+    return el("li", {}, el("b", {}, f.file_name), ` — 합친 자료의 ${range} (${status})`);
+  });
+  const title = m.files.map((f) => f.file_name.replace(/\.pdf$/i, "")).join(" + ");
+  showNotice({
+    title: `PDF ${m.files.length}개를 자료 하나로 올렸어요 (총 ${m.page_count}쪽)`,
+    message: "AI 문제 생성이 연결되기 전이라, 원문 문장에서 낱말 하나를 빈칸으로 바꾼 테스트 문제로 지도를 만들 수 있어요. "
+      + "AI 결과 JSON을 받으면 document_id에 아래 자료 ID를, source_page에 합친 자료의 쪽번호를 쓰면 쪽번호·발췌가 자동으로 검사돼요.",
+    body: el("div", {}, el("ul", {}, rows),
+      el("div", { class: "muted" }, `자료 ID: ${m.material_id} · `, el("a", { href: `/api/materials/${m.material_id}/source`, target: "_blank" }, "합친 원본 보기"))),
+    actions: [el("button", { class: "primary", onclick: () => createPdfMap([{ material_id: m.material_id, title }]) }, "테스트 문제로 지도 만들기")],
+  });
+}
+async function createPdfMap(items) {
+  const difficulty = await askDifficulty(`${items.map((i) => i.title).join(", ")} (테스트 문제)`);
+  if (difficulty == null) return;
+  try {
+    const res = await post("/api/engine/maps/from-pdfs", { difficulty, materials: items.map(({ material_id, title }) => ({ material_id, title })) });
+    const docs = res.documents.map((d) => `${d.title}: 테스트 문제 ${Object.values(d.counts).reduce((a, b) => a + b, 0)}개`);
+    showNotice({ title: `PDF로 난이도 ${difficulty} 테스트 지도를 만들었어요`, message: docs.join(" / ") + " · 문제는 AI가 아니라 원문으로 자동 생성한 테스트용이에요." });
+    await loadMaps(res.mapId); await openMap(res.mapId);
+  } catch (e) { toast(e.message); }
 }
 
 // ------------------------------------------------------------------ 그리기
@@ -553,6 +600,8 @@ function logEvent(e) {
 // ------------------------------------------------------------------ 연결
 $("demoBtn").onclick = () => createDemo(null);
 $("bigBtn").onclick = () => createDemo(60);
+$("pdfBtn").onclick = (ev) => { ev.preventDefault(); $("pdfInput").click(); };
+$("pdfInput").onchange = (ev) => { uploadPdfs(ev.target.files).catch((e) => toast(e.message)); ev.target.value = ""; };
 $("jsonBtn").onclick = (ev) => { ev.preventDefault(); $("jsonInput").click(); };
 $("jsonInput").onchange = (ev) => { uploadJson(ev.target.files[0]).catch((e) => toast(e.message)); ev.target.value = ""; };
 $("mapSelect").onchange = (ev) => { if (ev.target.value) openMap(ev.target.value).catch((e) => toast(e.message)); };

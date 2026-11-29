@@ -8,6 +8,7 @@
 | `engine/game` | 지도 생성(난이도 1~10)·연결성 검증·좌표 배치, 이동·공개·진행도, 순차 턴제 전투, 아이템·보상, 복기 모드·오답 노트, 종료 결과, 화면용 상태 | QS-12, QS-13, QS-14, QS-18, F7, 기능 명세 6.3 |
 | `engine/game/simulate.py` | 밸런스 시뮬레이션 | 기능 명세 6절 |
 | `engine/devserver.py`, `engine/devpage.html` | 브라우저 확인용 개발 서버(포트 8001)와 플레이 페이지. 제출용 API·화면이 아니다 | 확인용 |
+| `engine/testgen.py` | PDF 원문으로 테스트용 빈칸 문제 만들기 (AI 아님). AI 문제 생성이 연결되기 전 확인 페이지에서 내 PDF로 흐름을 시험하는 용도 | 확인용 |
 | `engine/samples` | AI 결과 예시 `sample_questions.jsonl`(24문제)과 근거 자료 `sample_pages.json`. 직접 작성한 공유 가능 자료 | 테스트·데모 |
 
 ## 실행
@@ -30,6 +31,15 @@ uv run --locked python -m pytest engine/tests                       # 엔진 테
 `pyproject.toml`의 `testpaths`가 `backend/tests`만 가리키므로 엔진 테스트는 경로를 지정해 실행한다.
 
 `--pages`는 QS-4가 저장한 `pages.json`(`pages`가 `{page_number, text}` 목록), `{"pages": {"1": "…"}}`, `{"1": "…"}` 모양을 받는다. QS-4 파일이면 쪽수도 함께 읽는다.
+
+## PDF로 시험해 보기 (테스트 문제, AI 아님)
+
+확인 페이지의 `PDF 올리기`로 PDF를 1~5개 올리면 QS-4와 같은 코드(`backend.materials`의 `POST /api/materials/batch`)로 **올린 순서대로 합쳐 자료 하나**로 저장·텍스트 추출을 한다 (실제 서비스와 같은 방식). 화면에는 파일별로 합친 자료의 몇 쪽에 해당하는지, 추출 상태, 자료 ID가 나온다. `테스트 문제로 지도 만들기`를 누르고 난이도를 고르면 `engine/testgen.py`가 원문 문장의 명사 하나를 빈칸으로 바꾼 문제를 최대 36개 만들고(`[테스트]` 표시), 영역 하나짜리 지도를 연다. 근거 쪽번호·발췌가 원문 그대로라 AI 결과 JSON과 같은 QS-5 검사·발췌 대조를 통과한다.
+
+- 흐름(업로드 → 지도 → 전투 → 해설·근거 → 복기·오답 노트)을 확인하는 용도이며, 문제의 학습 품질은 보장하지 않는다. 명사는 형태소 분석 없이 조사 붙은 낱말로 어림한다.
+- 스캔본처럼 글자를 읽을 수 없는 PDF만 올리면 `not_enough_text`로 안내한다.
+- AI 결과 JSON을 받으면 `document_id`에 화면에 나온 자료 ID를, `source_page`에 **합친 자료의 쪽번호**를 쓰고 `AI 결과 JSON 올리기`로 올리면 쪽번호·발췌가 자동 검사된다. 파일 안의 쪽번호(두 번째 파일의 1쪽 등)를 쓰면 다른 쪽과 대조되어 거절된다.
+- 개발 서버는 백엔드의 `/api/materials` 라우터를 그대로 붙여 쓰며, 저장 위치(`.local/materials`)도 백엔드와 같다. 테스트 지도는 `POST /api/engine/maps/from-pdfs`(`{"materials": [{"material_id", "title"}], "difficulty"}`)로 만든다. 서버를 켠 뒤 코드가 바뀌었다면 서버를 다시 켜야 새 경로가 생긴다 (예전 서버에서는 404).
 
 ## AI 결과 JSON 형식 (AI 담당자용)
 

@@ -6,6 +6,8 @@
     uv run --locked python -m engine serve          # 또는 루트의 dev-engine.bat
 
 - `/`        : 엔진 확인 페이지 (AI 결과 JSON 올리기·난이도 1~10 고르기 → 지도 → 전투·보상·복기·오답 노트·결과)
+              PDF 올리기: QS-4(backend.materials)와 같은 코드로 PDF를 저장·추출하고, AI 대신 원문으로 만든
+              테스트용 빈칸 문제(engine/testgen.py)로 지도를 만들어 볼 수 있다.
 - `/docs`    : 엔진 API Swagger UI
 - 저장 위치 : .local/engine/server/<지도ID>/ (map.json, state.json, questions.jsonl) — 다시 켜도 이어 하기
 
@@ -28,6 +30,8 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, ValidationError
 
+from backend import materials  # QS-4 PDF 업로드·추출을 그대로 쓴다
+
 from .game import (
     GameMap,
     GameRuleError,
@@ -44,6 +48,7 @@ from .game.models import MAX_DIFFICULTY, MIN_DIFFICULTY
 from .game.simulate import synthetic_source
 from .questions import QuestionDataError, load_question_sets, questions_to_jsonl
 from .samples import sample_jsonl, sample_question_set
+from .testgen import NotEnoughTextError, make_test_questions
 
 DEFAULT_ROOT = Path(".local") / "engine" / "server"
 
@@ -124,6 +129,18 @@ class DevStore:
             return self.maps[map_id], self.states[map_id]
 
 
+class PdfMapItem(BaseModel):
+    material_id: UUID
+    title: str = ""
+    """화면에 보일 자료 이름. PDF 여러 개를 합친 자료면 화면이 파일 이름을 이어 붙여 넘긴다 (예: 1장 + 2장)."""
+
+
+class PdfMapRequest(BaseModel):
+    materials: list[PdfMapItem]
+    difficulty: int | None = None
+    seed: int | None = None
+
+
 class DemoRequest(BaseModel):
     difficulty: int | None = None
     """지도 난이도 1~10 (필수). 지도를 만들 때 사용자가 고른다."""
@@ -143,6 +160,29 @@ def create_app(root: Path | None = None) -> FastAPI:
         version="0.3.0",
         description="AI가 만든 문제 JSON으로 게임 엔진을 브라우저에서 확인하는 개발 서버. 제출용 API가 아니다.",
     )
+
+    # PDF 업로드(QS-4): /api/materials, /api/materials/batch, /api/materials/{id}/source 를 그대로 붙인다.
+    # 저장 위치도 백엔드와 같은 .local/materials 라서 어느 서버로 올린 자료든 함께 쓸 수 있다.
+    app.include_router(materials.router)
+    app.add_exception_handler(materials.MaterialError, materials.material_error_response)
+
+    def map_response(sets: list, game_map: GameMap) -> dict:
+        all_questions = [q for s in sets for q in s.questions]
+        state = store.add(game_map, extra={"questions.jsonl": questions_to_jsonl(all_questions)})
+        return {
+            "mapId": game_map.id,
+            "snapshot": build_snapshot(game_map, state),
+            "documents": [
+                {
+                    "documentId": s.document_id,
+                    "title": s.title,
+                    "counts": s.counts(),
+                    "pageCheck": backend_material(s.document_id) is not None,
+                    "skipped": s.skipped,
+                }
+                for s in sets
+            ],
+        }
 
     @app.get("/", include_in_schema=False)
     def page() -> HTMLResponse:
@@ -218,22 +258,41 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(422, exc.to_dict()) from None
         except MapGenerationError as exc:
             raise HTTPException(422, exc.to_dict()) from None
-        all_questions = [q for s in sets for q in s.questions]
-        state = store.add(game_map, extra={"questions.jsonl": questions_to_jsonl(all_questions)})
-        return {
-            "mapId": game_map.id,
-            "snapshot": build_snapshot(game_map, state),
-            "documents": [
-                {
-                    "documentId": s.document_id,
-                    "title": s.title,
-                    "counts": s.counts(),
-                    "pageCheck": backend_material(s.document_id) is not None,
-                    "skipped": s.skipped,
-                }
-                for s in sets
-            ],
-        }
+        return map_response(sets, game_map)
+
+    @app.post(
+        "/api/engine/maps/from-pdfs",
+        tags=["지도"],
+        summary="올린 PDF로 테스트 지도 만들기 (AI 아님)",
+        description="POST /api/materials/batch로 올린 자료(PDF 여러 개를 합친 자료 하나)의 material_id를 받아, 원문 문장으로 만든 테스트용 빈칸 문제"
+        "(engine/testgen.py)로 지도를 만든다. 문제는 AI 결과 JSON과 같은 QS-5 검사·쪽번호·발췌 검사를 거친다. "
+        "AI 문제 생성(QS-6)이 연결되기 전 흐름 확인용이며 문제 품질은 보장하지 않는다.",
+    )
+    def create_map_from_pdfs(body: PdfMapRequest) -> dict:
+        if not body.materials:
+            raise HTTPException(422, {"code": "no_materials", "message": "먼저 PDF를 올려 주세요."})
+        documents = []
+        for n, item in enumerate(body.materials, start=1):
+            _, material = materials.load_material(item.material_id)  # 없으면 404 material_not_found
+            title = item.title.removesuffix(".pdf").removesuffix(".PDF").strip() or f"자료 {n}"
+            pages = {p.page_number: p.text for p in material.pages}
+            try:
+                questions = make_test_questions(str(item.material_id), pages, title=title, seed=body.seed or 0)
+            except NotEnoughTextError as exc:
+                raise HTTPException(422, exc.to_dict()) from None
+            documents.append({
+                "document_id": str(item.material_id), "title": title, "file_name": item.title,
+                "page_count": material.page_count, "questions": questions,
+            })
+        try:
+            sets = load_question_sets({"documents": documents}, material_lookup=backend_material)
+            names = ", ".join(s.title for s in sets)
+            game_map = generate_map(
+                sets, difficulty=body.difficulty, seed=body.seed, map_id=_unique_id("pdf"), title=f"[테스트 문제] {names}",
+            )
+        except (QuestionDataError, MapGenerationError) as exc:
+            raise HTTPException(422, exc.to_dict()) from None
+        return map_response(sets, game_map)
 
     @app.post("/api/engine/maps/demo", tags=["지도"], summary="샘플 AI 결과로 데모 지도 만들기")
     def create_demo(body: Annotated[DemoRequest | None, Body()] = None) -> dict:

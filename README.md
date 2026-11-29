@@ -52,6 +52,7 @@ Swagger UI의 기본 JS·CSS는 외부 CDN에서 불러오므로 화면 로딩�
 | `GET /api/health` | `200`, `{"status":"ok"}` |
 | `POST /api/sample` | 문자열 검증 후 `200`, 앞뒤 공백을 제거한 메시지 반환 |
 | `POST /api/materials` | `multipart/form-data`의 `file` 필드로 PDF 한 개를 보내면 `201`과 페이지별 결과 반환 |
+| `POST /api/materials/batch` | `files` 필드로 PDF를 1~5개 보내면 올린 순서대로 합쳐 자료 하나로 저장하고 `201`과 자료(쪽번호 연속, `files`에 파일별 시작 쪽) 반환. 하나라도 실패하면 아무것도 저장하지 않음 |
 | `GET /api/materials/{material_id}/source` | 보관한 원본 PDF 반환 (`application/pdf`). 없는 자료 ID는 `404 material_not_found` |
 | `GET /openapi.json` | 요청·응답 규격 |
 
@@ -78,6 +79,22 @@ Swagger UI에서 `POST /api/materials` → `Try it out` → `file` → `Execute`
 ```
 
 쪽번호는 1부터 시작한다. `extracted`는 추출한 원문, `no_text`는 추출 가능한 글자가 없는 쪽, `extraction_failed`는 해당 쪽의 텍스트 추출 오류를 뜻한다. 뒤의 두 경우에는 빈 문자열과 원본 페이지가 남는다. 업로드 중 OCR이나 LLM 호출은 수행하지 않는다.
+
+여러 개를 한 번에 올릴 때는 `POST /api/materials/batch` → `Try it out` → `files`에서 `Add string item`으로 파일을 추가한다. 실제 서비스는 여러 PDF를 나누지 않고 거대한 자료 하나로 다뤄 문제를 생성하므로, 올린 순서대로 이어 붙여 `material_id` 하나로 저장한다. 쪽번호는 파일을 넘어 이어지고(두 번째 파일의 1쪽 = 첫 파일 쪽수 + 1), 원본도 한 PDF로 합쳐 `GET /api/materials/{material_id}/source`에서 같은 쪽번호로 볼 수 있다. 응답은 단일 업로드와 같은 필드에 파일별 위치 `files`가 더해진다.
+
+```json
+{
+  "material_id": "…",
+  "page_count": 4,
+  "pages": [{"page_number": 1, "text": "…", "text_status": "extracted"}, "…"],
+  "files": [
+    {"file_name": "1장.pdf", "first_page": 1, "page_count": 1},
+    {"file_name": "2장.pdf", "first_page": 2, "page_count": 3}
+  ]
+}
+```
+
+`load_material()`로 읽으면 일반 자료와 같으므로 문제 생성(QS-6)과 문제 검증(QS-5)은 이 자료 ID와 이어진 쪽번호를 그대로 쓴다. 요청당 5개(`MAX_FILES`, 임시값)까지이며 10 MiB·100쪽 한도는 파일마다 적용한다. 한 파일이라도 실패하면 아무것도 저장하지 않고 오류를 반환한다. 이때 오류에는 `code`·`message` 외에 실패한 파일의 `file_index`(0부터)와 `file_name`이 함께 오고, `message`는 `2번째 파일(ch2.pdf): PDF는 100쪽 이하여야 합니다.`처럼 파일을 밝힌다. 파일 개수가 0개이거나 5개를 넘거나 `files` 외의 필드가 있으면 `422 invalid_file_count`다.
 
 QS-8은 오류 응답의 `code`로 실패를 구분하고 `message`를 보여준다. 예를 들어 확장자만 PDF인 일반 텍스트 파일은 `415`와 `{"code":"unsupported_format","message":"PDF 형식의 파일을 선택해 주세요."}`를 반환한다.
 

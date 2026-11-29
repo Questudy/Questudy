@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -183,3 +184,73 @@ def test_no_input_shape_causes_a_server_error(tmp_path):
         for body in bodies:
             status = c.post("/api/engine/maps?difficulty=5", content=body).status_code
             assert status in (200, 422), body
+
+
+# --------------------------------------------------------------------------- PDF 올리기 → 테스트 지도
+@pytest.fixture
+def pdf_client(tmp_path, monkeypatch):
+    from backend import materials
+
+    monkeypatch.setattr(materials, "MATERIALS_DIR", tmp_path / "materials")
+    with TestClient(create_app(root=tmp_path / "engine")) as c:
+        yield c
+
+
+def _upload_pdfs(client, *names):
+    fixtures = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
+    files = [("files", (name, (fixtures / name).read_bytes(), "application/pdf")) for name in names]
+    return client.post("/api/materials/batch", files=files)
+
+
+def test_pdfs_uploaded_together_become_one_material_and_one_area(pdf_client, tmp_path):
+    uploaded = _upload_pdfs(pdf_client, "cache-text.pdf", "cache-mixed.pdf")
+    assert uploaded.status_code == 201
+    material = uploaded.json()
+    assert material["page_count"] == 4 and [f["first_page"] for f in material["files"]] == [1, 2]
+    assert pdf_client.get(f"/api/materials/{material['material_id']}/source").headers["content-type"] == "application/pdf"
+
+    item = {"material_id": material["material_id"], "title": "cache-text + cache-mixed"}
+    res = pdf_client.post("/api/engine/maps/from-pdfs", json={"difficulty": 3, "materials": [item]})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert [d["title"] for d in body["documents"]] == ["cache-text + cache-mixed"]
+    assert body["documents"][0]["pageCheck"]  # 합친 자료의 쪽 텍스트로 쪽번호·발췌 검사
+    snap = body["snapshot"]
+    assert [a["documentId"] for a in snap["areas"]] == [material["material_id"]]  # 두 PDF가 영역 하나
+    assert snap["difficulty"]["level"] == 3 and snap["title"].startswith("[테스트 문제]")
+    saved = (tmp_path / "engine" / body["mapId"] / "questions.jsonl").read_text(encoding="utf-8").splitlines()
+    pages = {json.loads(line)["source_page"] for line in saved}
+    assert 1 in pages and pages & {2, 4}  # 두 파일(1쪽 / 2~4쪽)에서 모두 문제가 나온다
+    battle = pdf_client.post(f"/api/engine/maps/{body['mapId']}/actions", json={"type": "move", "node_id": "a1-1"}).json()
+    assert battle["snapshot"]["battle"]["current"]["question"]["question"].startswith("[테스트]")
+
+
+def test_ai_json_for_a_combined_material_is_checked_with_continuous_page_numbers(pdf_client):
+    material = _upload_pdfs(pdf_client, "cache-text.pdf", "cache-mixed.pdf").json()
+    second_file_page = material["files"][1]["first_page"] + 2  # cache-mixed.pdf 3쪽 = 합친 자료 4쪽
+    row = {"document_id": material["material_id"], "difficulty": "중", "question": "캐시 미스가 나면?", "options": ["가", "나"],
+           "answer_index": 0, "explanation": "자료 참고", "source_excerpt": "캐시 미스가 발생하면"}
+    good = [dict(row, id="q1", source_page=second_file_page), dict(row, id="q2", source_page=second_file_page)]
+    res = pdf_client.post("/api/engine/maps?difficulty=4", content="\n".join(json.dumps(r, ensure_ascii=False) for r in good).encode())
+    assert res.status_code == 200 and res.json()["documents"][0]["pageCheck"]
+    wrong = [dict(row, id="q1", source_page=3), dict(row, id="q2", source_page=5)]  # 파일 안 쪽번호(3)·범위 밖(5)
+    res = pdf_client.post("/api/engine/maps?difficulty=4", content="\n".join(json.dumps(r, ensure_ascii=False) for r in wrong).encode())
+    assert res.status_code == 422
+    assert [i["question_id"] for i in res.json()["detail"]["issues"]] == ["q1", "q2"]
+
+
+def test_pdf_test_map_errors(pdf_client):
+    from uuid import uuid4
+
+    scan = _upload_pdfs(pdf_client, "cache-scan.pdf").json()["material_id"]
+    res = pdf_client.post("/api/engine/maps/from-pdfs", json={"difficulty": 3, "materials": [{"material_id": scan, "title": "scan.pdf"}]})
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "not_enough_text"
+    res = pdf_client.post("/api/engine/maps/from-pdfs", json={"difficulty": 3, "materials": [{"material_id": str(uuid4())}]})
+    assert res.status_code == 404 and res.json()["code"] == "material_not_found"
+    text = _upload_pdfs(pdf_client, "cache-text.pdf").json()["material_id"]
+    res = pdf_client.post("/api/engine/maps/from-pdfs", json={"materials": [{"material_id": text}]})
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "difficulty_required"
+    res = pdf_client.post("/api/engine/maps/from-pdfs", json={"difficulty": 3, "materials": []})
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "no_materials"
+    bad = pdf_client.post("/api/materials/batch", files=[("files", ("notes.txt", b"%PDF-", "application/pdf"))])
+    assert bad.status_code == 415 and bad.json()["file_name"] == "notes.txt"
