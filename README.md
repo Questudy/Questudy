@@ -4,7 +4,7 @@
 
 ## 목표와 현재 단계
 
-완성 목표는 여러 자료를 자료별 학습 영역으로 구성하고, 중앙에서 원하는 영역을 선택하여 탐험하는 경험이다. 첫 구현은 PDF 한 개로 문제 생성부터 전투 노드 하나와 결과 확인까지 연결한다. 현재는 Python + FastAPI 실행 환경과 Swagger UI에서 호출할 샘플 API를 준비한 단계다.
+완성 목표는 여러 자료를 자료별 학습 영역으로 구성하고, 중앙에서 원하는 영역을 선택하여 탐험하는 경험이다. 첫 구현은 PDF 한 개로 문제 생성부터 전투 노드 하나와 결과 확인까지 연결한다. 현재 FastAPI와 Swagger UI에서 PDF 업로드, 페이지별 텍스트 추출, 원본 조회를 사용할 수 있다.
 
 ## 팀
 
@@ -51,6 +51,8 @@ Swagger UI의 기본 JS·CSS는 외부 CDN에서 불러오므로 화면 로딩�
 | --- | --- |
 | `GET /api/health` | `200`, `{"status":"ok"}` |
 | `POST /api/sample` | 문자열 검증 후 `200`, 앞뒤 공백을 제거한 메시지 반환 |
+| `POST /api/materials` | `multipart/form-data`의 `file` 필드로 PDF 한 개를 보내면 `201`과 페이지별 결과 반환 |
+| `GET /api/materials/{material_id}/source` | 보관한 원본 PDF 반환 (`application/pdf`). 없는 자료 ID는 `404 material_not_found` |
 | `GET /openapi.json` | 요청·응답 규격 |
 
 Swagger UI에서 `POST /api/sample` → `Try it out` → 본문 입력 → `Execute` 순서로 호출한다.
@@ -63,13 +65,41 @@ Swagger UI에서 `POST /api/sample` → `Try it out` → 본문 입력 → `Exec
 
 프론트도 같은 HTTP API를 호출한다. 프론트 개발 서버를 별도 포트로 띄울 때는 팀이 정한 개발 프록시 또는 명시적인 CORS 허용 주소를 설정한다. 현재 백엔드는 같은 출처의 Swagger UI에서 검증한다.
 
+### PDF 자료 확인 (QS-4)
+
+Swagger UI에서 `POST /api/materials` → `Try it out` → `file` → `Execute` 순서로 실행한다. 테스트 PDF는 컴퓨터 구조의 캐시 메모리를 주제로 직접 작성했다. [한글 본문](tests/fixtures/cache-text.pdf), [이미지 전용](tests/fixtures/cache-scan.pdf), [본문·도식·본문 3쪽](tests/fixtures/cache-mixed.pdf)을 사용할 수 있다. 이미지 전용 샘플의 응답 예시는 다음과 같다.
+
+```json
+{
+  "material_id": "02c0f172-479c-4d07-8c06-18786a8a2874",
+  "page_count": 1,
+  "pages": [{"page_number": 1, "text": "", "text_status": "no_text"}]
+}
+```
+
+쪽번호는 1부터 시작한다. `extracted`는 추출한 원문, `no_text`는 추출 가능한 글자가 없는 쪽, `extraction_failed`는 해당 쪽의 텍스트 추출 오류를 뜻한다. 뒤의 두 경우에는 빈 문자열과 원본 페이지가 남는다. 업로드 중 OCR이나 LLM 호출은 수행하지 않는다.
+
+QS-8은 오류 응답의 `code`로 실패를 구분하고 `message`를 보여준다. 예를 들어 확장자만 PDF인 일반 텍스트 파일은 `415`와 `{"code":"unsupported_format","message":"PDF 형식의 파일을 선택해 주세요."}`를 반환한다.
+
+| HTTP | 코드 | 재시도 안내 |
+| --- | --- | --- |
+| 422 | `invalid_file_count` | `file` 필드로 파일 한 개 제출 |
+| 415 | `unsupported_format` | 실제 PDF 파일 선택 |
+| 413 | `limit_exceeded` | 메시지에 표시된 한도(10 MiB 이하 또는 100쪽 이하)에 맞게 조정 |
+| 422 | `unreadable_pdf` | 손상되었거나 페이지가 없는 PDF 교체, 암호 보호 해제 |
+| 500 | `storage_failed` | 로컬 저장소 상태 확인 후 재시도 |
+
+예를 들어 101쪽 PDF는 `413`과 `{"code":"limit_exceeded","message":"PDF는 100쪽 이하여야 합니다."}`를 반환한다. 페이지를 열 수 없는 손상 PDF는 `422`와 `{"code":"unreadable_pdf","message":"PDF 페이지를 열 수 없습니다. 원본을 확인해 주세요."}`를 반환한다.
+
+실패 후 같은 입력에서 정상 PDF를 다시 선택해 실행한다. 성공 응답의 ID를 Swagger의 `GET /api/materials/{material_id}/source`에 입력하고 실행한 뒤, 표시된 `Request URL`을 새 탭에서 열면 브라우저 PDF 뷰어로 원본을 볼 수 있다. QS-6에서는 `backend.materials.load_material(UUID(material_id))`로 원본 경로와 페이지 결과를 함께 읽는다. 이 자료는 서버 재실행 후에도 남는다. 문제 생성·저장은 QS-6·7에서 연결한다.
+
 ## 검사와 기능 추가
 
 ```sh
 uv run --locked python -m pytest
 ```
 
-테스트는 정상 입력·입력 오류·JSON 오류·상태 API·문서 경로를 확인한다. 엔드포인트와 요청·응답 모델은 `backend/main.py`, 관련 테스트는 `backend/tests/`에 추가한다. 모델과 경로를 추가하면 Swagger UI에도 반영된다. 실제 PDF 처리·AI 생성·게임 규칙은 해당 후속 이슈에서 구현한다.
+테스트는 샘플·상태 API, 문서 경로, PDF 업로드·추출·원본 조회, 제한과 실패 복구를 확인한다. FastAPI 앱은 `backend/main.py`, 자료 처리와 요청·응답 모델은 `backend/materials.py`, 관련 테스트는 `backend/tests/`에 있다.
 
 ## 디렉터리
 
