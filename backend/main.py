@@ -4,11 +4,15 @@ from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, StringConstraints
 
+from backend.materials import MaterialError, material_error_response, router as materials_router
+
 
 app = FastAPI(
     title="Questudy Backend",
     version="0.1.0",
 )
+app.include_router(materials_router)
+app.add_exception_handler(MaterialError, material_error_response)
 
 
 class SampleRequest(BaseModel):
