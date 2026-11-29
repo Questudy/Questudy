@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Questudy 엔진 확인 페이지</title>
+<style>
+  :root { --bg:#f7f5ef; --panel:#fff; --ink:#2b2a27; --muted:#6f6a60; --line:#ddd6c8; --accent:#2f6fd6;
+          --ok:#5f9e64; --warn:#d9a62e; --bad:#d0654a; --lock:#b9b4aa; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:17px; margin:0 12px 0 0; }
+  .chip { font-size:12px; padding:3px 8px; border-radius:99px; background:#eee8dc; color:var(--muted); }
+  .chip.on { background:#e1efe2; color:#2f6b35; } .chip.off { background:#f6e3dd; color:#8a3a26; }
+  button, select { font:inherit; font-size:14px; padding:6px 11px; border-radius:8px; border:1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--accent); }
+  button:disabled { opacity:.45; cursor:default; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .spacer { flex:1; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 400px; gap:12px; padding:12px 16px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  #mapPane { background:var(--panel); border:1px solid var(--line); border-radius:12px; min-height:520px; overflow:hidden; position:relative; }
+  #map { width:100%; height:calc(100vh - 230px); min-height:520px; display:block; }
+  #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); text-align:center; padding:24px; line-height:1.7; }
+  aside { display:flex; flex-direction:column; gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .card h2 { font-size:15px; margin:0 0 8px; }
+  .hearts { font-size:22px; color:var(--bad); letter-spacing:2px; }
+  .bar { height:8px; background:#eee8dc; border-radius:99px; overflow:hidden; margin-top:6px; }
+  .bar > div { height:100%; background:var(--ok); }
+  .muted { color:var(--muted); font-size:13px; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .enemy { border:1px solid var(--line); border-radius:10px; padding:10px; margin-top:10px; }
+  .enemy.done { background:#faf8f3; }
+  .enemy .q { margin:6px 0 8px; line-height:1.5; font-weight:600; }
+  .opt { display:block; width:100%; text-align:left; margin-top:5px; }
+  .opt.tried { text-decoration: line-through; color:var(--bad); }
+  .reveal { margin-top:6px; font-size:13px; line-height:1.55; background:#f2f6fc; border-radius:8px; padding:8px; }
+  .reveal .src { color:var(--muted); margin-top:4px; }
+  .badge { font-size:11px; padding:2px 7px; border-radius:99px; background:#eee8dc; }
+  #log { margin:0 16px 16px; max-height:170px; overflow:auto; font-size:13px; }
+  #log div { padding:3px 0; border-bottom:1px dashed #eee8dc; }
+  #notice ul { margin:6px 0 0; padding-left:20px; font-size:13px; line-height:1.6; max-height:220px; overflow:auto; }
+  .queue { display:flex; gap:6px; margin:8px 0; }
+  .queue span { flex:1; text-align:center; font-size:12px; padding:4px 0; border-radius:8px; background:#eee8dc; color:var(--muted); }
+  .queue span.current { background:var(--accent); color:#fff; font-weight:700; }
+  .queue span.done { background:#e1efe2; color:#2f6b35; }
+  details.past { margin-top:10px; font-size:13px; }
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#2b2a27; color:#fff; padding:10px 16px; border-radius:10px; font-size:14px; opacity:0; transition:opacity .2s; pointer-events:none; max-width:80vw; }
+  #toast.show { opacity:.95; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { border-bottom:1px solid #eee8dc; padding:4px 3px; text-align:left; vertical-align:top; }
+  svg text { font-family: inherit; pointer-events:none; }
+  .node { cursor:default; } .node.go { cursor:pointer; }
+  .node.go:hover circle { stroke:var(--accent); stroke-width:6; }
+  dialog { border:1px solid var(--line); border-radius:14px; padding:18px; max-width:440px; }
+  dialog::backdrop { background:rgba(43,42,39,.35); }
+  dialog h2 { font-size:16px; margin:0 0 6px; }
+  .levels { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; margin:12px 0; }
+  .levels button { padding:10px 0; font-weight:700; }
+  .levels button.hint { border-color:var(--accent); }
+  .note { border-left:4px solid var(--bad); padding:8px 10px; margin-top:10px; background:#fbf7f1; border-radius:0 8px 8px 0; }
+  .note .q { font-weight:600; line-height:1.5; }
+  .flash { background:#e1efe2; color:#2f6b35; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:14px; }
+  .recap { border:1px solid #cfe3d1; background:#f6fbf6; border-radius:10px; padding:10px; margin-bottom:12px; }
+  .recap h3 { font-size:14px; margin:0 0 4px; color:#2f6b35; }
+  .recap .enemy { background:#fff; }
+  .recap .latest { border-color:var(--accent); }
+  .nodeBtns { display:flex; gap:6px; margin-top:5px; }
+  .nodeBtns .opt { margin-top:0; flex:1; }
+  .nodeBtns button:not(.opt) { white-space:nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Questudy 엔진 확인 페이지</h1>
+  <span class="spacer"></span>
+  <select id="mapSelect" title="저장된 지도"><option value="">저장된 지도 선택</option></select>
+  <button id="demoBtn" title="샘플 AI 결과(운영체제 6쪽, 24문제)로 지도 만들기">샘플 지도 만들기</button>
+  <button id="bigBtn" title="가짜 문제로 큰 지도를 만들어 지도·규칙만 확인">테스트용 큰 지도</button>
+  <a href="/api/engine/sample-questions" download="sample_questions.jsonl"><button type="button" title="AI 담당자에게 공유할 입력 형식 예시">예시 JSON 받기</button></a>
+  <label class="chip" title="QS-5 검사에 걸린 문제만 빼고 지도를 만든다"><input id="skipInvalid" type="checkbox"> 잘못된 문제는 빼고 만들기</label>
+  <label><button id="jsonBtn" class="primary">AI 결과 JSON 올리기</button><input id="jsonInput" type="file" accept=".json,.jsonl,.ndjson,.txt,application/json" hidden></label>
+</header>
+
+<div id="notice" class="card" style="margin:12px 16px 0; display:none"></div>
+
+<main>
+  <div id="mapPane">
+    <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="empty"><div><b>샘플 지도 만들기</b>로 바로 플레이하거나,<br>AI가 만든 문제 파일(QS-5 형식 JSONL·JSON)을 <b>AI 결과 JSON 올리기</b>로 올려 주세요.<br>지도를 만들 때 <b>난이도(1~10)</b>를 고르게 돼요.<br><span class="muted">형식은 <b>예시 JSON 받기</b>로 받은 파일을 참고하세요.</span></div></div>
+  </div>
+  <aside>
+    <div class="card" id="playerCard"></div>
+    <div class="card" id="panel"></div>
+    <div class="card row" id="controls">
+      <button id="healBtn">회복 사용</button>
+      <button id="resultBtn">결과 보기</button>
+      <button id="endBtn">탐험 종료</button>
+      <button id="restartBtn">처음부터 다시</button>
+    </div>
+  </aside>
+</main>
+<div id="log" class="card"></div>
+<div id="toast"></div>
+<dialog id="levelDialog">
+  <h2>지도 난이도를 고르세요</h2>
+  <div class="muted" id="levelSource"></div>
+  <div class="levels" id="levelButtons"></div>
+  <div class="muted">1이 가장 쉽고 10이 가장 어려워요. 지도를 만든 뒤에는 바꿀 수 없어요.</div>
+  <div class="row" style="margin-top:12px; justify-content:flex-end"><button id="levelCancel">취소</button></div>
+</dialog>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const state = { mapId: null, snap: null, status: null, showResult: null, showNote: null, flash: null, recap: null };
+const OUTCOME = { first_try_correct: "한 번에 정답", retry_correct: "재시도 정답", passed: "PASS", excluded: "오류 제외", unresolved: "미해결" };
+const NODE_STATUS = { current: "현재 위치", completed: "클리어", available: "도전 가능", locked: "잠김", failed: "실패 (재도전 가능)" };
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "disabled") node.disabled = !!v;
+    else node.setAttribute(k, v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) node.append(c instanceof Node ? c : String(c));
+  return node;
+}
+function svg(tag, attrs = {}, text) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text != null) node.textContent = text;
+  return node;
+}
+function toast(message) {
+  const t = $("toast"); t.textContent = message; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 3200);
+}
+async function api(path, options = {}) {
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = data.detail || {};
+    throw new Error(detail.message || (typeof detail === "string" ? detail : `요청 실패 (${res.status})`));
+  }
+  return data;
+}
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+function remember(id) { try { localStorage.setItem("questudy-engine-map", id); } catch (e) {} }
+function remembered() { try { return localStorage.getItem("questudy-engine-map"); } catch (e) { return null; } }
+
+// ------------------------------------------------------------------ 데이터
+async function loadStatus() {
+  state.status = await api("/api/engine/status");
+}
+async function loadMaps(select) {
+  const maps = await api("/api/engine/maps");
+  const sel = $("mapSelect"); sel.replaceChildren(el("option", { value: "" }, `저장된 지도 (${maps.length})`));
+  for (const m of maps) {
+    const label = `${m.title} · 난이도 ${m.difficulty} · ${m.completed}/${m.total}${m.status !== "active" ? " · 종료" : ""}`;
+    sel.append(el("option", { value: m.mapId }, label));
+  }
+  if (select) sel.value = select;
+  return maps;
+}
+function closeOverlays() { state.showResult = null; state.showNote = null; }
+async function openMap(id) {
+  state.mapId = id; closeOverlays(); state.flash = null; state.recap = null; remember(id);
+  state.snap = await api(`/api/engine/maps/${encodeURIComponent(id)}`);
+  $("mapSelect").value = id; $("log").replaceChildren();
+  logLine("지도를 열었어요: " + state.snap.title);
+  render();
+}
+async function act(action) {
+  try {
+    const before = state.snap;
+    const wasActive = before?.session.status === "active";
+    const res = await post(`/api/engine/maps/${encodeURIComponent(state.mapId)}/actions`, action);
+    state.snap = res.snapshot; closeOverlays(); state.flash = null;
+    res.events.forEach(logEvent);
+    // 마지막 문제로 전투·복기가 끝나면 응답의 snapshot에는 그 문제가 없다. 화면이 바뀌어도
+    // 방금 푼 문제의 정답·해설·근거를 볼 수 있게 직전 화면과 이벤트로 요약을 만든다 (기능 명세 F4).
+    state.recap = buildRecap(before, res.events);  // 다음 행동(보상 선택 등)을 하면 사라진다
+    render();
+    if (res.events.some((e) => e.type === "battle_won" || e.type === "map_ended")) loadMaps(state.mapId).catch(() => {});
+    // 요약이 있으면 결과 화면으로 바로 넘기지 않는다 (요약 아래 '결과 보기' 버튼)
+    if (wasActive && state.snap.session.status === "ended" && !state.recap) showResult();
+  } catch (e) { toast(e.message); }
+}
+function buildRecap(before, events) {
+  const won = events.find((e) => e.type === "battle_won");
+  if (won && before?.battle) {
+    const b = before.battle;
+    const resolved = new Map();  // 이번 행동으로 끝난 몬스터: 정답·PASS·오류 제외 이벤트에 reveal이 있다
+    for (const e of events) {
+      if (e.reveal && e.enemySlot != null) resolved.set(e.enemySlot, { reveal: e.reveal, label: e.type === "item_used" ? "PASS" : e.type === "question_excluded" ? "오류 제외" : e.outcome === "retry_correct" ? "재시도 정답" : "한 번에 정답" });
+    }
+    const entries = [];
+    for (const enemy of b.enemies) {
+      if (enemy.reveal) entries.push({ question: enemy.question.question, options: enemy.question.options, reveal: enemy.reveal, label: OUTCOME[enemy.outcome] || enemy.status });
+      else if (resolved.has(enemy.slot) && b.current?.slot === enemy.slot) {
+        const r = resolved.get(enemy.slot);
+        entries.push({ question: b.current.question.question, options: b.current.question.options, reveal: r.reveal, label: r.label, latest: true });
+      }
+    }
+    return { title: `전투 승리! ${nodeById(won.nodeId)?.title || ""}에서 푼 문제`, entries };
+  }
+  const done = events.find((e) => e.type === "review_completed");
+  if (done && before?.review) {
+    const r = before.review;
+    const last = events.filter((e) => e.type === "review_answer" && e.correct).pop();
+    const entries = r.solved.map((q) => ({ question: q.question, options: q.options, reveal: q.reveal, label: "복기" }));
+    if (last) entries.push({ question: r.current.question, options: r.current.options, reveal: last.reveal, label: last.firstTry ? "한 번에 정답" : "재시도 정답", latest: true });
+    return { title: `복기 완료! ${done.total}문제 중 ${done.firstTry}문제를 한 번에 맞혔어요`, entries };
+  }
+  return null;
+}
+function recapBox() {
+  const r = state.recap;
+  if (!r) return "";
+  const card = (e) => el("div", { class: "enemy done" + (e.latest ? " latest" : "") },
+    el("div", { class: "row" }, el("span", { class: "badge" }, e.latest ? `방금 푼 문제 · ${e.label}` : e.label)),
+    el("div", { class: "q" }, e.question), revealBox(e.options, e.reveal));
+  // 방금 푼 문제는 펼쳐 두고, 앞서 푼 문제(전투 중에 이미 본 것)는 접어 둔다
+  const latest = r.entries.filter((e) => e.latest), earlier = r.entries.filter((e) => !e.latest);
+  return el("div", { class: "recap" }, el("h3", {}, r.title), latest.map(card),
+    earlier.length ? el("details", { class: "past" }, el("summary", {}, `앞서 푼 문제 ${earlier.length}개 (정답·해설)`), earlier.map(card)) : null);
+}
+
+// ------------------------------------------------------------------ 생성
+function askDifficulty(source, hint) {
+  // 지도를 만들 때 난이도(1~10)를 고르게 한다. 취소하면 null.
+  const dialog = $("levelDialog");
+  const range = state.status?.difficulty || { min: 1, max: 10 };
+  $("levelSource").textContent = source + (hint ? ` · 파일에 적힌 난이도: ${hint}` : "");
+  return new Promise((resolve) => {
+    const finish = (value) => { dialog.close(); resolve(value); };
+    const buttons = [];
+    for (let level = range.min; level <= range.max; level++) {
+      buttons.push(el("button", { class: "primary" + (level === hint ? " hint" : ""), onclick: () => finish(level) }, String(level)));
+    }
+    $("levelButtons").replaceChildren(...buttons);
+    $("levelCancel").onclick = () => finish(null);
+    dialog.oncancel = (ev) => { ev.preventDefault(); finish(null); };
+    dialog.showModal();
+  });
+}
+async function createDemo(synthetic) {
+  const difficulty = await askDifficulty(synthetic ? `테스트용 큰 지도 (가짜 문제 ${synthetic}개)` : "샘플 AI 결과 (운영체제 6쪽, 24문제)");
+  if (difficulty == null) return;
+  try {
+    const res = await post("/api/engine/maps/demo", synthetic ? { synthetic, difficulty } : { difficulty });
+    showNotice(null);
+    await loadMaps(res.mapId); await openMap(res.mapId);
+  } catch (e) { toast(e.message); }
+}
+function fileDifficulty(text) {
+  try { const data = JSON.parse(text); const v = data && (data.difficulty_level ?? data.level); return Number.isInteger(v) ? v : null; } catch (e) { return null; }
+}
+async function uploadJson(file) {
+  if (!file) return;
+  const skip = $("skipInvalid").checked;
+  const text = await file.text();
+  const difficulty = await askDifficulty(file.name, fileDifficulty(text));
+  if (difficulty == null) return;
+  const res = await fetch(`/api/engine/maps?difficulty=${difficulty}&file_name=${encodeURIComponent(file.name)}&skip_invalid=${skip}`, {
+    method: "POST", headers: { "Content-Type": "application/x-ndjson; charset=utf-8" }, body: text });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const d = data.detail || {};
+    showNotice({ title: `${file.name}로 지도를 만들지 못했어요`, message: d.message || `요청 실패 (${res.status})`, issues: d.issues || [], bad: true });
+    return;
+  }
+  const docs = data.documents.map((d) => `${d.title}: 문제 ${Object.values(d.counts).reduce((a, b) => a + b, 0)}개` +
+    (d.pageCheck ? " · QS-4 자료와 쪽번호·발췌 대조함" : " · 쪽 정보 없음(쪽번호·발췌 대조 생략)") +
+    (d.skipped.length ? ` · 뺀 문제 ${d.skipped.length}개` : ""));
+  showNotice({ title: `${file.name}로 난이도 ${difficulty} 지도를 만들었어요`, message: docs.join(" / "), issues: data.documents.flatMap((d) => d.skipped) });
+  await loadMaps(data.mapId); await openMap(data.mapId);
+}
+function showNotice(n) {
+  const box = $("notice");
+  if (!n) { box.style.display = "none"; return; }
+  box.style.display = "block";
+  const children = [el("div", {}, el("b", { style: n.bad ? "color:var(--bad)" : "" }, n.title)), el("div", { class: "muted" }, n.message)];
+  if (n.issues?.length) children.push(el("ul", {}, n.issues.map((i) => el("li", {}, `${i.where || ""}${i.question_id ? ` (문제 ID: ${i.question_id})` : ""} — ${i.message}`))));
+  children.push(el("div", { class: "row", style: "margin-top:8px" }, el("button", { onclick: () => showNotice(null) }, "닫기")));
+  box.replaceChildren(...children);
+}
+
+// ------------------------------------------------------------------ 그리기
+function nodeById(id) { return state.snap.nodes.find((n) => n.id === id); }
+function render() {
+  const s = state.snap;
+  $("empty").style.display = s ? "none" : "flex";
+  renderMap(); renderPlayer(); renderPanel(); renderControls();
+}
+function renderMap() {
+  const map = $("map"); map.replaceChildren();
+  const s = state.snap; if (!s) return;
+  const start = nodeById(s.session.discovered[0]) || s.nodes[0];
+  let [x0, y0, x1, y1] = [start.x - 120, start.y - 120, start.x + 120, start.y + 120];
+  for (const a of s.areas) { const [x, y, w, h] = a.bounds; x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + h); }
+  map.setAttribute("viewBox", `${x0 - 40} ${y0 - 40} ${x1 - x0 + 80} ${y1 - y0 + 80}`);
+  for (const a of s.areas) {
+    const [x, y, w, h] = a.bounds;
+    map.append(svg("rect", { x, y, width: w, height: h, rx: 28, fill: a.light, stroke: a.dark, "stroke-dasharray": "10 8", "stroke-width": 2, opacity: 0.9 }));
+    map.append(svg("text", { x: a.label[0], y: a.label[1], "text-anchor": "middle", "font-size": 26, fill: a.dark, "font-weight": 700, stroke: "#fffdf8", "stroke-width": 6, "paint-order": "stroke" }, a.name));
+  }
+  const reachable = new Set(s.session.reachable);
+  for (const e of s.edges) {
+    const a = nodeById(e.from), b = nodeById(e.to);
+    const open = s.session.completed.includes(e.from);
+    map.append(svg("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: open ? "#8f8571" : "#cfc7b6", "stroke-width": open ? 5 : 3, "stroke-dasharray": open ? "" : "8 8" }));
+  }
+  const color = { current: "#2f6fd6", completed: "#5f9e64", available: "#e3ad2f", failed: "#d0654a", locked: "#b9b4aa" };
+  const ended = s.session.status !== "active" && !s.review;
+  for (const n of s.nodes) {
+    const go = reachable.has(n.id) && n.id !== s.session.currentNodeId;
+    const pick = ended && n.cleared;  // 종료한 지도: 클리어한 노드를 눌러 복기·오답 노트
+    const g = svg("g", { class: "node" + (go || pick ? " go" : ""), tabindex: go || pick ? 0 : -1 });
+    const fill = n.kind === "start" ? "#4a4740" : (n.id === s.session.currentNodeId && n.cleared ? "#2f6fd6" : color[n.status] || "#999");
+    g.append(svg("circle", { cx: n.x, cy: n.y, r: n.kind === "start" ? 40 : 34, fill, stroke: n.id === s.session.currentNodeId ? "#123f8a" : "#fff", "stroke-width": n.id === s.session.currentNodeId ? 7 : 4 }));
+    const icon = n.kind === "start" ? "출발" : n.cleared ? "✓" : `${n.monsterCount}`;
+    g.append(svg("text", { x: n.x, y: n.y + 8, "text-anchor": "middle", "font-size": 22, fill: "#fff", "font-weight": 700 }, icon));
+    if (n.wrongNoteCount) {
+      g.append(svg("circle", { cx: n.x + 28, cy: n.y - 28, r: 14, fill: "#d0654a", stroke: "#fff", "stroke-width": 3 }));
+      g.append(svg("text", { x: n.x + 28, y: n.y - 22, "text-anchor": "middle", "font-size": 15, fill: "#fff", "font-weight": 700 }, String(n.wrongNoteCount)));
+    }
+    const title = n.title.length > 12 ? n.title.slice(0, 12) + "…" : n.title;
+    g.append(svg("text", { x: n.x, y: n.y + 62, "text-anchor": "middle", "font-size": 19, fill: "#4a4740", stroke: "#fffdf8", "stroke-width": 7, "paint-order": "stroke", "stroke-linejoin": "round" }, title + (n.failures && !n.cleared ? ` (실패 ${n.failures})` : "")));
+    const tip = `${n.title} · ${NODE_STATUS[n.status] || n.status}${n.kind === "battle" ? ` · 몬스터 ${n.monsterCount}` : ""}${n.wrongNoteCount ? ` · 오답 노트 ${n.wrongNoteCount}문제` : ""}`;
+    g.append(svg("title", {}, tip));
+    const go_ = () => go ? act({ type: "move", node_id: n.id }) : pick ? openNodeMenu(n.id) : null;
+    if (go || pick) {
+      g.addEventListener("click", go_);
+      g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") go_(); });
+    }
+    map.append(g);
+  }
+}
+function renderPlayer() {
+  const s = state.snap, box = $("playerCard");
+  if (!s) { box.replaceChildren(el("h2", {}, "플레이어"), el("div", { class: "muted" }, "지도를 만들거나 선택해 주세요.")); return; }
+  const names = state.status?.itemNames || {};
+  const p = s.progress;
+  box.replaceChildren(
+    el("h2", {}, s.title, " ", el("span", { class: "chip", title: "지도를 만들 때 고른 난이도" }, `난이도 ${s.difficulty.level}/${s.difficulty.max}`)),
+    el("div", { class: "hearts", title: `HP ${s.player.hp}/${s.player.maxHp}` }, "♥".repeat(s.player.hp) + "♡".repeat(Math.max(0, s.player.maxHp - s.player.hp))),
+    el("div", { class: "muted" }, `HP ${s.player.hp}/${s.player.maxHp} · ${names.recovery || "회복"} ${s.inventory.recovery ?? 0}개 · PASS ${s.inventory.pass ?? 0}개`),
+    el("div", { class: "muted", style: "margin-top:8px" }, `학습 진행도 ${p.completed}/${p.total} (${p.percent}%)`),
+    el("div", { class: "bar" }, el("div", { style: `width:${p.percent}%` })));
+}
+function renderPanel() {
+  const s = state.snap, box = $("panel");
+  if (!s) { box.replaceChildren(el("h2", {}, "진행"), el("div", { class: "muted" }, "샘플 지도로 바로 시작할 수 있어요.")); return; }
+  if (state.showResult) return renderResult(box, state.showResult);
+  if (state.showNote) return renderNote(box, state.showNote);
+  const phase = s.session.phase;
+  if (phase === "review") return renderReview(box, s.review);
+  if (phase === "battle") return renderBattle(box, s.battle);
+  if (phase === "reward") {
+    const names = state.status?.itemNames || {};
+    return box.replaceChildren(recapBox(), el("h2", {}, "보상을 하나 고르세요"),
+      el("div", { class: "row" }, s.reward.options.map((o) =>
+        el("button", { class: "primary", onclick: () => act({ type: "claim_reward", option_index: o.index }) }, `${names[o.item] || o.item} ×${o.quantity}`))));
+  }
+  const flash = state.recap ? recapBox() : state.flash ? el("div", { class: "flash" }, state.flash.text) : null;
+  if (phase === "ended") {
+    const cleared = s.nodes.filter((n) => n.cleared);
+    return box.replaceChildren(flash || "", el("h2", {}, s.session.endReason === "completed" ? "지도 완료!" : "탐험을 종료했어요"),
+      el("div", { class: "row" }, el("button", { class: "primary", onclick: showResult }, "결과 보기"), el("button", { onclick: () => showNote(null) }, "전체 오답 노트")),
+      el("div", { class: "muted", style: "margin-top:12px" }, "클리어한 노드는 다시 풀어 보거나(복기) 오답 노트를 볼 수 있어요. 지도에서 노드를 눌러도 돼요."),
+      el("div", {}, cleared.map(nodeButtons)));
+  }
+  const cur = nodeById(s.session.currentNodeId);
+  const children = [flash || "", el("h2", {}, `현재 위치: ${cur.title}`)];
+  if (cur.description) children.push(el("div", { class: "muted" }, cur.description));
+  if (cur.cleared) {
+    children.push(el("div", { class: "row", style: "margin-top:8px" },
+      el("button", { class: "primary", disabled: !cur.reviewable, onclick: () => act({ type: "start_review", node_id: cur.id }) }, "이 노드 복기하기"),
+      el("button", { onclick: () => showNote(cur.id) }, `오답 노트 (${cur.wrongNoteCount})`)));
+    children.push(el("div", { class: "muted", style: "margin-top:4px" }, "복기는 연습이에요. 틀려도 HP가 줄지 않고 진행 기록도 바뀌지 않아요."));
+  }
+  const targets = s.session.reachable.filter((id) => id !== cur.id).map(nodeById);
+  children.push(el("div", { class: "muted", style: "margin-top:12px" }, "갈 수 있는 곳 (지도에서 노드를 눌러도 돼요)"));
+  children.push(el("div", {}, targets.map((n) => n.cleared ? nodeButtons(n) : el("button", { class: "opt", onclick: () => act({ type: "move", node_id: n.id }) },
+    n.kind === "start" ? `★ ${n.title} (출발점)` : `● ${n.title} — ${NODE_STATUS[n.status] || n.status} · 몬스터 ${n.monsterCount}`))));
+  box.replaceChildren(...children);
+}
+function nodeButtons(n) {
+  // 클리어한 노드: 이동(진행 중일 때) + 복기 + 오답 노트
+  const s = state.snap, active = s.session.status === "active";
+  return el("div", { class: "nodeBtns" },
+    active ? el("button", { class: "opt", onclick: () => act({ type: "move", node_id: n.id }) }, `✓ ${n.title} — 클리어`) : el("div", { class: "opt", style: "padding:6px 0" }, `✓ ${n.title}`),
+    el("button", { onclick: () => act({ type: "start_review", node_id: n.id }), title: "이 노드의 문제를 처음부터 다시 풀기" }, "복기"),
+    el("button", { onclick: () => showNote(n.id), title: "이 노드에서 틀린 문제" }, `오답 ${n.wrongNoteCount}`));
+}
+function openNodeMenu(id) {
+  const n = nodeById(id); closeOverlays();
+  $("panel").replaceChildren(el("h2", {}, n.title), el("div", { class: "muted" }, "클리어한 노드예요."), nodeButtons(n),
+    el("div", { class: "row", style: "margin-top:10px" }, el("button", { onclick: () => renderPanel() }, "닫기")));
+}
+function renderReview(box, r) {
+  const n = nodeById(r.nodeId), c = r.current;
+  const children = [el("h2", {}, `복기: ${n.title} · ${r.index + 1}/${r.total}번째 문제`),
+    el("div", { class: "muted" }, "클리어한 노드의 문제를 처음부터 다시 풀어요. 틀려도 HP가 줄지 않고 아이템·진행 기록도 그대로예요."),
+    el("div", { class: "bar" }, el("div", { style: `width:${Math.round(r.index / r.total * 100)}%` }))];
+  const card = el("div", { class: "enemy" }, el("div", { class: "q" }, c.question));
+  c.options.forEach((text, i) => {
+    const tried = c.triedChoices.includes(i);
+    card.append(el("button", { class: "opt" + (tried ? " tried" : ""), disabled: tried, onclick: () => act({ type: "answer", choice_index: i }) }, `${i + 1}. ${text}`));
+  });
+  card.append(el("div", { class: "row", style: "margin-top:8px" }, el("button", { onclick: () => act({ type: "end_review" }) }, "복기 그만하기")));
+  children.push(card);
+  if (r.solved.length) {
+    children.push(el("details", { class: "past", open: "" }, el("summary", {}, `이번 복기에서 푼 문제 ${r.solved.length}개 (정답·해설)`),
+      r.solved.slice().reverse().map((q) => el("div", { class: "enemy done" }, el("div", { class: "q" }, q.question), revealBox(q.options, q.reveal)))));
+  }
+  box.replaceChildren(...children);
+}
+async function showNote(nodeId) {
+  try {
+    const q = nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : "";
+    const data = await api(`/api/engine/maps/${encodeURIComponent(state.mapId)}/wrong-note${q}`);
+    closeOverlays(); state.showNote = data; renderPanel();
+  } catch (e) { toast(e.message); }
+}
+function renderNote(box, note) {
+  const title = note.nodeId ? `오답 노트: ${nodeById(note.nodeId)?.title || note.nodeId}` : "전체 오답 노트 (클리어한 노드)";
+  const children = [el("h2", {}, title),
+    el("div", { class: "muted" }, "전투에서 틀렸거나 PASS한 문제, 복기에서 틀린 문제를 모았어요.")];
+  if (!note.total) children.push(el("p", {}, note.nodes.length ? "틀린 문제가 없어요. 모두 한 번에 맞혔어요!" : "아직 클리어한 노드가 없어요."));
+  for (const n of note.nodes) {
+    if (!n.entries.length) continue;
+    if (!note.nodeId) children.push(el("div", { style: "margin-top:12px; font-weight:700" }, n.title));
+    for (const e of n.entries) {
+      const tags = [];
+      if (e.outcome === "passed") tags.push("PASS");
+      if (e.wrongChoices.length) tags.push(`전투 오답 ${e.wrongChoices.map((c) => c + 1).join(", ")}번`);
+      if (e.reviewWrongChoices.length) tags.push(`복기 오답 ${e.reviewWrongChoices.map((c) => c + 1).join(", ")}번`);
+      if (e.reviewCount) tags.push(`복기 ${e.reviewCount}회`);
+      children.push(el("div", { class: "note" }, el("div", { class: "q" }, e.question),
+        el("div", { class: "row", style: "margin:4px 0" }, tags.map((t) => el("span", { class: "badge" }, t))),
+        el("div", { class: "muted" }, e.options.map((o, i) => `${i + 1}. ${o}`).join("  ")),
+        revealBox(e.options, e.reveal)));
+    }
+  }
+  const actions = [el("button", { onclick: () => { state.showNote = null; renderPanel(); } }, "닫기")];
+  if (note.nodeId && nodeById(note.nodeId)?.reviewable) actions.unshift(el("button", { class: "primary", onclick: () => act({ type: "start_review", node_id: note.nodeId }) }, "이 노드 복기하기"));
+  children.push(el("div", { class: "row", style: "margin-top:10px" }, actions));
+  box.replaceChildren(...children);
+}
+function renderBattle(box, b) {
+  const names = state.status?.enemyNames || {};
+  const s = state.snap;
+  const children = [el("h2", {}, `전투: ${nodeById(b.nodeId).title}${b.attempt > 1 ? ` · ${b.attempt}번째 도전` : ""}`),
+    el("div", { class: "muted" }, "몬스터가 한 마리씩 문제를 내요. 맞히면 처치하고 다음 몬스터로, 틀리면 HP가 줄고 같은 문제를 다시 풀어요.")];
+  children.push(el("div", { class: "queue" }, b.enemies.map((e) => el("span", { class: e.status === "current" ? "current" : e.status === "waiting" ? "" : "done" },
+    `${e.slot + 1}. ${names[e.kind] || e.kind}${e.status === "current" ? " (출제 중)" : e.status === "waiting" ? "" : ` · ${OUTCOME[e.outcome] || e.status}`}`))));
+  const c = b.current;
+  if (c) {
+    const card = el("div", { class: "enemy" });
+    card.append(el("div", { class: "row" }, el("b", {}, `몬스터 ${c.slot + 1} · ${names[c.kind] || c.kind}`),
+      el("span", { class: "badge" }, `오답 시 HP -${c.damageIfWrong}`), el("span", { class: "badge" }, `남은 몬스터 ${b.remaining}/${b.total}`)));
+    card.append(el("div", { class: "q" }, c.question.question));
+    c.question.options.forEach((text, i) => {
+      const tried = c.question.triedChoices.includes(i);
+      card.append(el("button", { class: "opt" + (tried ? " tried" : ""), disabled: tried, onclick: () => act({ type: "answer", enemy_slot: c.slot, choice_index: i }) }, `${i + 1}. ${text}`));
+    });
+    card.append(el("div", { class: "row", style: "margin-top:8px" },
+      el("button", { disabled: !s.inventory.pass, onclick: () => act({ type: "use_item", item: "pass", enemy_slot: c.slot }) }, `PASS 사용 (${s.inventory.pass || 0})`),
+      el("button", { onclick: () => { const reason = prompt("문제에 어떤 오류가 있나요? (선택)", ""); if (reason !== null) act({ type: "exclude_question", enemy_slot: c.slot, reason }); } }, "문제 오류 신고")));
+    children.push(card);
+  }
+  const past = b.enemies.filter((e) => e.reveal);
+  if (past.length) {
+    children.push(el("details", { class: "past", open: "" }, el("summary", {}, `지난 문제 ${past.length}개 (정답·해설)`),
+      past.map((e) => el("div", { class: "enemy done" }, el("div", { class: "q" }, `몬스터 ${e.slot + 1}: ${e.question.question}`), revealBox(e.question.options, e.reveal)))));
+  }
+  box.replaceChildren(...children);
+}
+function revealBox(options, r) {
+  return el("div", { class: "reveal" }, el("div", {}, el("b", {}, `정답 ${r.answerIndex + 1}번: `), options[r.answerIndex]),
+    el("div", {}, r.explanation), el("div", { class: "src" }, `근거 p.${r.sourcePage}: “${r.sourceExcerpt}”`));
+}
+async function showResult() {
+  try {
+    state.showResult = await api(`/api/engine/maps/${encodeURIComponent(state.mapId)}/result`);
+    renderPanel();
+  } catch (e) { toast(e.message); }
+}
+function renderResult(box, r) {
+  const o = r.outcomes;
+  const rows = [];
+  for (const n of r.nodes) {
+    const label = { cleared: "클리어", failed: `실패 ${n.failures}회`, not_cleared: "미클리어", undiscovered: "미발견" }[n.status] || n.status;
+    rows.push(el("tr", {}, el("td", {}, n.title), el("td", {}, `${n.questionCount}`), el("td", {}, label + (n.status === "cleared" && n.failures ? ` (실패 ${n.failures}회 후)` : ""))));
+    for (const q of n.questions) {
+      const detail = q.reveal ? el("details", {}, el("summary", {}, "정답·해설 보기"), revealBox(q.options, q.reveal)) : null;
+      rows.push(el("tr", {}, el("td", { colspan: 2, class: "muted" }, "　└ " + q.question, detail), el("td", {}, (OUTCOME[q.outcome] || q.outcome) + (q.reviewCount ? ` · 복기 ${q.reviewCount}회` : ""))));
+    }
+  }
+  box.replaceChildren(
+    el("h2", {}, "결과"),
+    el("div", { class: "muted" }, `난이도 ${r.difficulty} · 상태 ${r.status === "active" ? "진행 중" : r.endReason === "completed" ? "지도 완료" : "탐험 종료"} · 진행도 ${r.progress.percent}% · 답안 ${r.turns}회 · 노드 실패 ${r.nodeFailures}회 · 복기한 문제 ${r.reviews}개`),
+    el("div", { style: "margin:8px 0" }, `한 번에 정답 ${o.first_try_correct} · 재시도 정답 ${o.retry_correct} · PASS ${o.passed} · 오류 제외 ${o.excluded} · 미해결 ${o.unresolved}`),
+    el("table", {}, el("tr", {}, el("th", {}, "노드"), el("th", {}, "문제"), el("th", {}, "상태")), rows),
+    el("div", { class: "row", style: "margin-top:10px" }, el("button", { onclick: () => showNote(null) }, "전체 오답 노트"),
+      el("button", { onclick: () => { state.showResult = null; renderPanel(); } }, "닫기")));
+}
+function renderControls() {
+  const s = state.snap;
+  const active = s && s.session.status === "active";
+  $("healBtn").textContent = `회복 사용 (${s ? s.inventory.recovery ?? 0 : 0})`;
+  const phase = s?.session.phase;
+  $("healBtn").disabled = !active || !s.inventory.recovery || s.player.hp >= s.player.maxHp || phase === "reward" || phase === "review";
+  $("endBtn").disabled = !active || phase === "review"; $("resultBtn").disabled = !s; $("restartBtn").disabled = !s;
+}
+
+// ------------------------------------------------------------------ 기록
+function logLine(text) { $("log").prepend(el("div", {}, `${new Date().toLocaleTimeString()}  ${text}`)); }
+function logEvent(e) {
+  const names = state.status?.itemNames || {};
+  const title = (id) => (state.snap && nodeById(id)?.title) || id;
+  const m = {
+    moved: () => `${title(e.nodeId)}(으)로 이동`,
+    nodes_revealed: () => `새 노드 ${e.nodeIds.length}개 발견`,
+    battle_started: () => `전투 시작: 몬스터 ${e.enemySlots.length}마리${e.attempt > 1 ? ` (${e.attempt}번째 도전)` : ""} — 몬스터 ${e.currentSlot + 1}이 문제를 내요`,
+    answer_judged: () => e.correct ? `정답! 몬스터 ${e.enemySlot + 1} 처치` : `오답 (몬스터 ${e.enemySlot + 1})`,
+    player_damaged: () => `HP -${e.amount} → ${e.hp}`,
+    next_enemy: () => `다음 몬스터 ${e.enemySlot + 1}이 문제를 내요`,
+    item_used: () => e.item === "pass" ? `PASS 사용 (몬스터 ${e.enemySlot + 1})` : `${names.recovery || "회복"} 사용: HP +${e.healed} → ${e.hp}`,
+    question_excluded: () => `문제 오류로 제외 (몬스터 ${e.enemySlot + 1})`,
+    battle_won: () => "전투 승리!",
+    battle_lost: () => `HP 0 — ${title(e.nodeId)} 도전 실패 (${e.failures}회째). ${title(e.returnedTo)}(으)로 돌아가 HP ${e.hp}로 회복`,
+    hp_recovered: () => `HP +${e.amount} → ${e.hp}`,
+    reward_offered: () => "보상 선택지가 나왔어요",
+    reward_claimed: () => `보상: ${names[e.item] || e.item} ×${e.quantity}`,
+    map_completed: () => "모든 전투 노드를 클리어했어요!",
+    map_ended: () => e.reason === "completed" ? "지도 완료" : "탐험을 종료했어요",
+    review_started: () => `${title(e.nodeId)} 복기 시작 (${e.total}문제)`,
+    review_answer: () => e.correct ? `복기 정답${e.firstTry ? " (한 번에)" : ""}` : "복기 오답 — 다시 골라 보세요",
+    review_completed: () => `복기 완료: ${e.total}문제 중 ${e.firstTry}문제 한 번에 정답`,
+    review_ended: () => `복기 그만하기 (${e.solved}/${e.total})`,
+  }[e.type];
+  if (m && e.type !== "enemy_defeated") logLine(m());
+}
+
+// ------------------------------------------------------------------ 연결
+$("demoBtn").onclick = () => createDemo(null);
+$("bigBtn").onclick = () => createDemo(60);
+$("jsonBtn").onclick = (ev) => { ev.preventDefault(); $("jsonInput").click(); };
+$("jsonInput").onchange = (ev) => { uploadJson(ev.target.files[0]).catch((e) => toast(e.message)); ev.target.value = ""; };
+$("mapSelect").onchange = (ev) => { if (ev.target.value) openMap(ev.target.value).catch((e) => toast(e.message)); };
+$("healBtn").onclick = () => act({ type: "use_item", item: "recovery" });
+$("resultBtn").onclick = showResult;
+$("endBtn").onclick = () => { if (confirm("탐험을 종료할까요? 종료하면 이 지도의 결과가 확정돼요.")) act({ type: "end_exploration" }); };
+$("restartBtn").onclick = async () => {
+  if (!confirm("이 지도를 처음 상태로 되돌릴까요? (개발 확인용)")) return;
+  try { state.snap = await post(`/api/engine/maps/${encodeURIComponent(state.mapId)}/restart`); closeOverlays(); state.flash = null; state.recap = null; logLine("처음부터 다시 시작"); render(); } catch (e) { toast(e.message); }
+};
+
+(async function init() {
+  render();
+  try {
+    await loadStatus();
+    const maps = await loadMaps();
+    const last = remembered();
+    if (last && maps.some((m) => m.mapId === last)) await openMap(last);
+  } catch (e) { toast("서버에 연결하지 못했어요: " + e.message); }
+})();
+</script>
+</body>
+</html>
