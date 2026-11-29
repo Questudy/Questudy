@@ -5,6 +5,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from backend.materials import MaterialError, material_error_response, router as materials_router
+from backend.game_api import router as game_router
 from backend.question_api import router as question_router
 
 
@@ -14,6 +15,7 @@ app = FastAPI(
 )
 app.include_router(materials_router)
 app.include_router(question_router)
+app.include_router(game_router)
 app.add_exception_handler(MaterialError, material_error_response)
 
 
