@@ -1,4 +1,7 @@
 import json
+from backend.question_validator import validate_questions
+from uuid import UUID
+from backend.materials import load_material
 
 # LLM에 전달할 범위 산정 프롬프트를 만드는 함수
 def build_scope_prompt(document_id, page_texts, difficulty):
@@ -168,37 +171,156 @@ PDF 내용:
 
     return prompt
 
+# 범위 산정 요청 및 응답 검증
+def estimate_scope(document_id, page_texts, difficulty, call_llm):
 
-# 프롬프트 생성 함수 테스트
-if __name__ == "__main__":
+    prompt = build_scope_prompt(
+        document_id, page_texts, difficulty
+    )
 
+    response = call_llm(prompt)
+
+    return parse_scope_response(response)
+
+
+# 문제 생성 요청 및 JSONL 검증
+def generate_questions(
+    document_id,
+    total_pages,
+    page_texts,
+    question_count,
+    difficulty,
+    call_llm
+):
+    prompt = build_question_prompt(
+        document_id, page_texts, question_count, difficulty
+    )
+
+    response = call_llm(prompt)
+
+    # QS-5 검증 함수 사용
+    questions = validate_questions(
+        response,
+        document_id,
+        total_pages,
+        page_texts,
+        question_count
+    )
+
+    # 요청한 난이도와 일치하는지 확인
+    for question in questions:
+        if question["difficulty"] != difficulty:
+            raise ValueError("요청한 난이도와 일치하지 않습니다.")
+
+    return questions
+
+
+# 범위 산정부터 문제 생성까지 전체 과정 실행
+def generate_question_set(
+    document_id,
+    total_pages,
+    page_texts,
+    difficulty,
+    questions_per_node,
+    call_llm
+):
+    if type(questions_per_node) is not int or questions_per_node < 1:
+        raise ValueError("노드당 문제 수는 1 이상의 정수여야 합니다.")
+
+    # 첫 번째 LLM 호출
+    scope = estimate_scope(
+        document_id, page_texts, difficulty, call_llm
+    )
+
+    # 자료가 부족하면 생성 중단
+    if not scope["can_generate"]:
+        return {
+            "can_generate": False,
+            "node_count": 0,
+            "question_count": 0,
+            "reason": scope["reason"],
+            "questions": []
+        }
+
+    # 생성할 문제 수 결정
+    node_count = scope["recommended_node_count"]
+    question_count = node_count * questions_per_node
+
+    # 두 번째 LLM 호출
+    questions = generate_questions(
+        document_id,
+        total_pages,
+        page_texts,
+        question_count,
+        difficulty,
+        call_llm
+    )
+
+    return {
+        "can_generate": True,
+        "node_count": node_count,
+        "question_count": question_count,
+        "reason": scope["reason"],
+        "questions": questions
+    }
+
+# QS-4에서 추출한 PDF 데이터를 기반으로 문제 생성
+def generate_questions_from_material(
+    material_id,
+    difficulty,
+    questions_per_node,
+    call_llm
+):
+    # QS-4에 저장된 PDF 데이터 불러오기
+    _, material = load_material(UUID(str(material_id)))
+
+    # 페이지 번호와 추출된 텍스트 구성
     page_texts = {
-        1: "CPU는 연산을 수행한다.",
-        2: "RAM은 주기억장치이다."
+        page.page_number: page.text
+        for page in material.pages
+        if page.text_status == "extracted"
+        and page.text.strip()
     }
 
-    # 범위 산정 프롬프트 테스트
-    print(build_scope_prompt(
-        document_id="doc001",
+    if not page_texts:
+        raise ValueError("PDF에서 추출된 텍스트가 없습니다.")
+
+    # QS-6 문제 생성 파이프라인 실행
+    return generate_question_set(
+        document_id=str(material.material_id),
+        total_pages=material.page_count,
         page_texts=page_texts,
-        difficulty="하"
-    ))
+        difficulty=difficulty,
+        questions_per_node=questions_per_node,
+        call_llm=call_llm
+    )
 
-    # 범위 산정 응답 검증 테스트
-    response = """
-    {
-        "can_generate": true,
-        "recommended_node_count": 10,
-        "reason": "학습 내용이 충분합니다."
-    }
-    """
+if __name__ == "__main__":
+    from backend.oauth_client import login, exchange_code
+    from backend.llm_client import get_models, call_llm
 
-    print(parse_scope_response(response))
+    auth = login()
+    tokens = exchange_code(auth)
 
-    # 문제 생성 프롬프트 테스트
-    print(build_question_prompt(
-        document_id="doc001",
-        page_texts=page_texts,
-        question_count=2,
-        difficulty="하"
-    ))
+    access_token = tokens["access_token"]
+    models = get_models(access_token)
+
+    if not models:
+        raise RuntimeError("사용 가능한 모델이 없습니다.")
+
+    model = models[0]
+
+    print("사용 모델:", model)
+
+    def request_llm(prompt):
+        print("LLM 호출 중...")
+        return call_llm(prompt, access_token, model)
+
+    result = generate_questions_from_material(
+        material_id="fcdf50ef-a5e8-43a6-95b6-bcad79f7d462",
+        difficulty="하",
+        questions_per_node=1,
+        call_llm=request_llm
+    )
+
+    print(json.dumps(result, ensure_ascii=False, indent=2))
