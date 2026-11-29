@@ -20,23 +20,23 @@ def test_page_docs_and_sample_download(client):
     sample = client.get("/api/engine/sample-questions")
     assert sample.status_code == 200 and sample.text == sample_jsonl()
     status = client.get("/api/engine/status").json()
-    assert set(status) == {"enemyNames", "itemNames", "difficulty"} and status["difficulty"] == {"min": 1, "max": 10}
+    assert set(status) == {"enemyNames", "itemNames", "difficulty"} and status["difficulty"] == {"min": 1, "max": 3}
 
 
-def upload(client, text, query="difficulty=6"):
+def upload(client, text, query="difficulty=2"):
     return client.post(f"/api/engine/maps?{query}", content=text.encode("utf-8"), headers={"Content-Type": "application/x-ndjson"})
 
 
 def test_ai_json_upload_creates_playable_map(client, tmp_path):
-    res = upload(client, sample_jsonl(), "difficulty=6&file_name=os.jsonl")
+    res = upload(client, sample_jsonl(), "difficulty=2&file_name=os.jsonl")
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["documents"][0]["counts"] == {"하": 8, "중": 8, "상": 8}
     assert body["documents"][0]["pageCheck"] is False  # sample-os는 QS-4 자료가 아니다
-    assert body["snapshot"]["difficulty"] == {"level": 6, "max": 10}
+    assert body["snapshot"]["difficulty"] == {"level": 2, "max": 3, "label": "중"}
     map_id = body["mapId"]
     assert {"map.json", "state.json", "questions.jsonl"} <= {p.name for p in (tmp_path / map_id).iterdir()}
-    assert client.get("/api/engine/maps").json()[0]["difficulty"] == 6
+    assert client.get("/api/engine/maps").json()[0]["difficulty"] == 2
 
     act = lambda a: client.post(f"/api/engine/maps/{map_id}/actions", json=a)
     assert act({"type": "choose_difficulty", "node_id": "a1-1", "difficulty": "easy"}).status_code == 422
@@ -56,12 +56,12 @@ def test_ai_json_upload_creates_playable_map(client, tmp_path):
 def test_difficulty_is_required_when_creating_a_map(client):
     res = upload(client, sample_jsonl(), "")
     assert res.status_code == 422 and res.json()["detail"]["code"] == "difficulty_required"
-    res = upload(client, sample_jsonl(), "difficulty=11")
+    res = upload(client, sample_jsonl(), "difficulty=4")
     assert res.status_code == 422 and res.json()["detail"]["code"] == "invalid_difficulty"
     rows = [json.loads(line) for line in sample_jsonl().splitlines()]
-    wrapped = json.dumps({"document_id": "sample-os", "difficulty_level": 9, "questions": rows}, ensure_ascii=False)
+    wrapped = json.dumps({"document_id": "sample-os", "difficulty_level": "상", "questions": rows}, ensure_ascii=False)
     res = client.post("/api/engine/maps", content=wrapped.encode("utf-8"), headers={"Content-Type": "application/json"})
-    assert res.status_code == 200 and res.json()["snapshot"]["difficulty"]["level"] == 9
+    assert res.status_code == 200 and res.json()["snapshot"]["difficulty"]["level"] == 3
     assert client.post("/api/engine/maps/demo", json={}).json()["detail"]["code"] == "difficulty_required"
 
 
@@ -96,19 +96,19 @@ def test_invalid_ai_json_reports_every_issue(client):
     rows[0]["difficulty"] = "최상"
     rows[3]["answer_index"] = 9
     text = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
-    res = client.post("/api/engine/maps?difficulty=5", content=text.encode("utf-8"))
+    res = client.post("/api/engine/maps?difficulty=2", content=text.encode("utf-8"))
     assert res.status_code == 422
     detail = res.json()["detail"]
     assert detail["code"] == "invalid_question_data"
     assert [i["question_id"] for i in detail["issues"]] == [rows[0]["id"], rows[3]["id"]]
     # 잘못된 문제만 빼고 만들기
-    res = client.post("/api/engine/maps?difficulty=5&skip_invalid=true", content=text.encode("utf-8"))
+    res = client.post("/api/engine/maps?difficulty=2&skip_invalid=true", content=text.encode("utf-8"))
     assert res.status_code == 200 and len(res.json()["documents"][0]["skipped"]) == 2
 
 
 def test_too_few_questions_is_reported(client):
     row = sample_jsonl().splitlines()[0]  # 몬스터 2마리를 채우려면 문제가 2개 이상 필요하다
-    res = upload(client, row, "difficulty=5")
+    res = upload(client, row, "difficulty=2")
     assert res.status_code == 422 and res.json()["detail"]["code"] == "insufficient_questions"
 
 
@@ -125,20 +125,20 @@ def test_qs4_material_pages_are_used_for_checks(client, tmp_path, monkeypatch):
     base = {"document_id": str(material.material_id), "question": "캐시 메모리에 대한 설명은?", "options": ["가", "나"],
             "answer_index": 0, "explanation": "자료 참고", "source_page": page.page_number, "source_excerpt": excerpt}
     rows = [dict(base, id=f"q{d}", difficulty=d) for d in "하중상"]
-    ok = client.post("/api/engine/maps?difficulty=5", content="\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode())
+    ok = client.post("/api/engine/maps?difficulty=2", content="\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode())
     assert ok.status_code == 200, ok.text
     assert ok.json()["documents"][0]["pageCheck"] is True
     rows[1]["source_excerpt"] = "자료에 없는 문장입니다."
-    bad = client.post("/api/engine/maps?difficulty=5", content="\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode())
+    bad = client.post("/api/engine/maps?difficulty=2", content="\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode())
     assert bad.status_code == 422 and "출처 문장 불일치" in bad.json()["detail"]["issues"][0]["message"]
 
 
 def test_demo_maps_persist_and_restart(client, tmp_path):
-    created = client.post("/api/engine/maps/demo", json={"difficulty": 5}).json()
+    created = client.post("/api/engine/maps/demo", json={"difficulty": 2}).json()
     map_id = created["mapId"]
     assert created["snapshot"]["areas"][0]["documentId"] == "sample-os"
-    big = client.post("/api/engine/maps/demo", json={"synthetic": 60, "seed": 3, "difficulty": 10}).json()
-    assert big["snapshot"]["progress"]["total"] == 12 and big["snapshot"]["difficulty"]["level"] == 10
+    big = client.post("/api/engine/maps/demo", json={"synthetic": 60, "seed": 3, "difficulty": 3}).json()
+    assert big["snapshot"]["progress"]["total"] == 12 and big["snapshot"]["difficulty"]["level"] == 3
     client.post(f"/api/engine/maps/{map_id}/actions", json={"type": "end_exploration"})
     with TestClient(create_app(root=tmp_path)) as again:
         assert again.get(f"/api/engine/maps/{map_id}").json()["session"]["status"] == "ended"
@@ -163,7 +163,7 @@ def _question(i, **overrides):
     ],
 )
 def test_reviewed_bad_inputs_return_422_with_location(client, payload, where, text):
-    res = client.post("/api/engine/maps?difficulty=5", content=json.dumps(payload, ensure_ascii=False).encode())
+    res = client.post("/api/engine/maps?difficulty=2", content=json.dumps(payload, ensure_ascii=False).encode())
     assert res.status_code == 422, res.text
     issue = res.json()["detail"]["issues"][0]
     assert issue["where"] == where and text in issue["message"]
@@ -181,5 +181,5 @@ def test_no_input_shape_causes_a_server_error(tmp_path):
     bodies += [b"", b"\xff\xfe", b"null", b"5", b'"x"', b"[]", b"{}", b"[[]]", b'{"questions": [null]}']
     with TestClient(create_app(root=tmp_path), raise_server_exceptions=False) as c:
         for body in bodies:
-            status = c.post("/api/engine/maps?difficulty=5", content=body).status_code
+            status = c.post("/api/engine/maps?difficulty=2", content=body).status_code
             assert status in (200, 422), body

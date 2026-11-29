@@ -36,7 +36,7 @@ def wrong(game_map, qid):
 @pytest.fixture
 def played():
     """a1-1: 첫 몬스터에 한 번 틀리고 맞힘, 둘째 몬스터는 PASS, 나머지는 한 번에 정답. 보상까지 받음."""
-    game_map = generate_map([synthetic_source(24)], difficulty=7, seed=11, config=GameConfig(max_hp=99))
+    game_map = generate_map([synthetic_source(24)], difficulty=3, seed=11, config=GameConfig(max_hp=99))
     state = act(game_map, new_play_state(game_map), type="move", node_id="a1-1")
     first = state.battle.current().question_id
     state = act(game_map, state, type="answer", choice_index=wrong(game_map, first))
@@ -55,7 +55,7 @@ def test_snapshot_matches_frontend_mock_contract_and_hides_undiscovered(small_ma
     assert MOCK_SESSION_KEYS <= snap["session"].keys()
     assert all(MOCK_NODE_KEYS <= n.keys() for n in snap["nodes"])
     assert all(MOCK_AREA_KEYS <= a.keys() for a in snap["areas"])
-    assert snap["difficulty"] == {"level": 4, "max": 10}
+    assert snap["difficulty"] == {"level": 2, "max": 3, "label": "중"}
     assert set(snap["inventory"]) == {"recovery", "pass"}
     expected_visible = ["start", *small_map.children("start")]
     expected_set = set(expected_visible)
@@ -106,7 +106,7 @@ def test_result_lists_outcomes_and_hides_unresolved_answers(small_map, fresh):
     state = act(small_map, state, type="answer", choice_index=right(small_map, state.battle.current().question_id))
     state = act(small_map, state, type="end_exploration")
     result = build_result(small_map, state)
-    assert result["endReason"] == "user_ended" and result["difficulty"] == 4 and result["reviews"] == 0
+    assert result["endReason"] == "user_ended" and result["difficulty"] == 2 and result["reviews"] == 0
     assert result["outcomes"]["first_try_correct"] == 1
     assert sum(result["outcomes"].values()) == sum(n.monster_count for n in small_map.nodes)
     questions = [q for n in result["nodes"] for q in n["questions"]]
@@ -181,7 +181,7 @@ def test_wrong_note_after_the_map_has_ended_and_without_node_filter(played):
 
 
 def test_excluded_questions_are_left_out_of_the_wrong_note():
-    game_map = generate_map([synthetic_source(24)], difficulty=7, seed=11, config=GameConfig(max_hp=99))
+    game_map = generate_map([synthetic_source(24)], difficulty=3, seed=11, config=GameConfig(max_hp=99))
     state = act(game_map, new_play_state(game_map), type="move", node_id="a1-1")
     qid = state.battle.current().question_id
     state = act(game_map, state, type="answer", choice_index=wrong(game_map, qid))
@@ -192,7 +192,7 @@ def test_excluded_questions_are_left_out_of_the_wrong_note():
 
 
 def test_sample_ai_output_builds_playable_map():
-    game_map = generate_map([sample_question_set()], difficulty=5, seed=7)
+    game_map = generate_map([sample_question_set()], difficulty=2, seed=7)
     restored = GameMap.model_validate_json(game_map.model_dump_json())
     snap = build_snapshot(restored, new_play_state(restored))
     assert snap["areas"][0]["documentId"] == "sample-os"

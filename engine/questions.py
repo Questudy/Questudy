@@ -9,8 +9,8 @@
           difficulty 값의 규칙은 QS-5를 따른다 (현재 하/중/상). 게임은 이 값을 쓰지 않는다.
     선택: concept  — 핵심 개념(2~15자). 있으면 지도 노드 제목으로 쓴다. 없으면 '3–4쪽 도전'처럼 표시한다.
 
-지도 난이도(1~10)는 지도를 만들 때 사용자가 고르는 값이다 (팀 결정 2026-11-29). generate_map(difficulty=)으로
-넘기거나, 아래 3)·4) 객체에 "difficulty_level": 7처럼 넣는다.
+지도 난이도(하·중·상 = 1·2·3)는 지도를 만들 때 사용자가 고르는 값이다 (팀 결정). generate_map(difficulty=)으로
+넘기거나, 아래 3)·4) 객체에 "difficulty_level": 2 또는 "중"처럼 넣는다.
 
 받을 수 있는 모양 (아무거나)
     1) JSONL 텍스트: 한 줄에 문제 하나 (QS-5와 같음)
@@ -70,7 +70,7 @@ class QuestionSet(BaseModel):
     file_name: str = ""
     page_count: int = 0
     difficulty_level: int | None = None
-    """입력 JSON에 들어 있던 지도 난이도(1~10). 없으면 generate_map(difficulty=)으로 받는다."""
+    """입력 JSON에 들어 있던 지도 난이도(1 하 · 2 중 · 3 상). 없으면 generate_map(difficulty=)으로 받는다."""
     questions: list[Question]
     skipped: list[dict] = Field(default_factory=list)
     """skip_invalid=True로 읽었을 때 빠진 문제와 사유."""
@@ -182,9 +182,19 @@ def _check_meta(meta: dict, where: str) -> list[DataIssue]:
     if "page_count" in meta and not (_is_int(meta["page_count"]) and meta["page_count"] >= 1):
         issues.append(DataIssue(f"자료형 오류: page_count는 1 이상의 정수여야 합니다 (값: {meta['page_count']!r}).", where))
     for key in ("difficulty_level", "level"):
-        if key in meta and not (_is_int(meta[key]) and 1 <= meta[key] <= 10):
-            issues.append(DataIssue(f"{key}은 1~10 사이의 정수여야 합니다 (값: {meta[key]!r}).", where))
+        if key in meta and _level(meta[key]) is None:
+            issues.append(DataIssue(f"{key}은 1~3 또는 '하'·'중'·'상'이어야 합니다 (값: {meta[key]!r}).", where))
     return issues
+
+
+_LEVELS = {"하": 1, "중": 2, "상": 3}
+
+
+def _level(value: object) -> int | None:
+    """지도 난이도 값(1~3 또는 하·중·상)을 1~3으로. 올바르지 않으면 None."""
+    if isinstance(value, str):
+        return _LEVELS.get(value)
+    return value if _is_int(value) and 1 <= value <= 3 else None  # type: ignore[return-value]
 
 
 def _is_int(value: object) -> bool:
@@ -274,7 +284,8 @@ def load_question_sets(
             kept.append(Question.model_validate(raw))
         if not kept and not group["skipped"]:
             continue
-        level = meta.get("difficulty_level", meta.get("level"))
+        raw_level = meta.get("difficulty_level", meta.get("level"))
+        level = _level(raw_level) if raw_level is not None else None
         name = meta.get("file_name") or (file_name if single else None) or ""
         doc_title = meta.get("title") or (title if single else None) or (Path(name).stem if name else "") or f"학습 자료 {index}"
         sets.append(

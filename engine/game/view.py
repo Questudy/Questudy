@@ -2,7 +2,7 @@
 
 `build_snapshot()`은 프론트 목업(`feat/exploration-map`의 frontend/src/types.ts) MapSnapshot과 같은
 필드 이름(camelCase)과 구조를 쓴다. 목업에 없는 전투·보상·복기 정보는 `battle`, `reward`, `review` 등에 더했다.
-난이도는 지도를 만들 때 고르므로(1~10) 목업의 난이도 선택 노드·session.difficulties 대신 `difficulty`를 보낸다.
+난이도는 지도를 만들 때 고르므로(하·중·상) 목업의 난이도 선택 노드·session.difficulties 대신 `difficulty`를 보낸다.
 
 공개 범위 (기능 명세 F2·F5)
 - nodes·edges·area.nodeIds에는 발견한 노드와 그 사이 간선만 넣는다. 미발견 노드의 위치·제목은 보내지 않는다.
@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from .models import (
+    DIFFICULTY_LABELS,
     MAX_DIFFICULTY,
     EnemyStatus,
     GameMap,
@@ -115,7 +116,7 @@ def build_snapshot(game_map: GameMap, state: PlayState) -> dict:
     return {
         "id": game_map.id,
         "title": game_map.title,
-        "difficulty": {"level": game_map.difficulty, "max": MAX_DIFFICULTY},
+        "difficulty": {"level": game_map.difficulty, "max": MAX_DIFFICULTY, "label": DIFFICULTY_LABELS[game_map.difficulty]},
         "world": {"width": game_map.config.world_width, "height": game_map.config.world_height},
         "areas": areas,
         "nodes": nodes,

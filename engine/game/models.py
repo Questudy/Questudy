@@ -1,7 +1,7 @@
 """지도(생성 후 변하지 않음)와 플레이 상태(행동마다 갱신)의 데이터 모델.
 
 백엔드는 두 객체를 따로 저장한다.
-- GameMap: 지도 생성 시 한 번 저장. 사용자가 고른 난이도(1~10), 문제 은행, 생성 당시 설정을 함께 담는다.
+- GameMap: 지도 생성 시 한 번 저장. 사용자가 고른 난이도(1 하 · 2 중 · 3 상), 문제 은행, 생성 당시 설정을 함께 담는다.
 - PlayState: 모든 행동 후 통째로 저장. 판정과 피해 계산은 한 행동 안에서 끝나므로
   저장 단위가 곧 '마지막 완료 턴'이다 (나가기·이어하기).
 두 모델 모두 `model_dump(mode="json")` / `model_validate(...)`로 JSON 저장·복원한다.
@@ -11,13 +11,21 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from ..questions import Question
 from .config import GameConfig, ItemKind, RewardOption
 
 MIN_DIFFICULTY = 1
-MAX_DIFFICULTY = 10
+MAX_DIFFICULTY = 3
+DIFFICULTY_LABELS = {1: "하", 2: "중", 3: "상"}
+"""지도 난이도 (팀 결정: 상·중·하 3단계). 문제 데이터의 difficulty(하·중·상)와 같은 단계다."""
+DIFFICULTY_BY_LABEL = {label: level for level, label in DIFFICULTY_LABELS.items()}
+
+
+def legacy_difficulty(level: int) -> int:
+    """예전 지도(version 2 이하)의 1~10 난이도를 3단계로 바꾼다. 1~3 하, 4~7 중, 8~10 상."""
+    return 1 if level <= 3 else 2 if level <= 7 else 3
 
 
 class NodeKind(StrEnum):
@@ -77,14 +85,22 @@ class GameMap(BaseModel):
     id: str
     title: str
     seed: int
-    version: int = 2
+    version: int = 3
+    """3: 난이도 3단계. 2 이하로 저장된 예전 지도는 읽을 때 난이도를 바꾼다."""
     difficulty: int = Field(ge=MIN_DIFFICULTY, le=MAX_DIFFICULTY)
-    """지도를 만들 때 사용자가 고른 난이도 (1~10). AI 문제 생성에 쓰이고, 지도에서는 표시만 한다."""
+    """지도를 만들 때 사용자가 고른 난이도 (1 하 · 2 중 · 3 상). AI 문제 생성에 쓰이고, 지도에서는 표시만 한다."""
     config: GameConfig
     areas: list[MapArea]
     nodes: list[MapNode]
     edges: list[MapEdge]
     questions: dict[str, Question]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _upgrade(cls, data):
+        if isinstance(data, dict) and data.get("version", 3) < 3 and isinstance(data.get("difficulty"), int):
+            data = {**data, "version": 3, "difficulty": legacy_difficulty(data["difficulty"])}
+        return data
 
     _index: dict[str, MapNode] = PrivateAttr(default_factory=dict)
     _parents: dict[str, list[str]] = PrivateAttr(default_factory=dict)

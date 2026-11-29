@@ -57,7 +57,7 @@
   dialog { border:1px solid var(--line); border-radius:14px; padding:18px; max-width:440px; }
   dialog::backdrop { background:rgba(43,42,39,.35); }
   dialog h2 { font-size:16px; margin:0 0 6px; }
-  .levels { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; margin:12px 0; }
+  .levels { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:12px 0; }
   .levels button { padding:10px 0; font-weight:700; }
   .levels button.hint { border-color:var(--accent); }
   .note { border-left:4px solid var(--bad); padding:8px 10px; margin-top:10px; background:#fbf7f1; border-radius:0 8px 8px 0; }
@@ -89,7 +89,7 @@
 <main>
   <div id="mapPane">
     <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>
-    <div id="empty"><div><b>샘플 지도 만들기</b>로 바로 플레이하거나,<br>AI가 만든 문제 파일(QS-5 형식 JSONL·JSON)을 <b>AI 결과 JSON 올리기</b>로 올려 주세요.<br>지도를 만들 때 <b>난이도(1~10)</b>를 고르게 돼요.<br><span class="muted">형식은 <b>예시 JSON 받기</b>로 받은 파일을 참고하세요.</span></div></div>
+    <div id="empty"><div><b>샘플 지도 만들기</b>로 바로 플레이하거나,<br>AI가 만든 문제 파일(QS-5 형식 JSONL·JSON)을 <b>AI 결과 JSON 올리기</b>로 올려 주세요.<br>지도를 만들 때 <b>난이도(하·중·상)</b>를 고르게 돼요.<br><span class="muted">형식은 <b>예시 JSON 받기</b>로 받은 파일을 참고하세요.</span></div></div>
   </div>
   <aside>
     <div class="card" id="playerCard"></div>
@@ -233,15 +233,16 @@ function recapBox() {
 
 // ------------------------------------------------------------------ 생성
 function askDifficulty(source, hint) {
-  // 지도를 만들 때 난이도(1~10)를 고르게 한다. 취소하면 null.
+  // 지도를 만들 때 난이도(1 하 · 2 중 · 3 상)를 고르게 한다. 취소하면 null.
   const dialog = $("levelDialog");
-  const range = state.status?.difficulty || { min: 1, max: 10 };
+  const range = state.status?.difficulty || { min: 1, max: 3 };
+  const LABELS = { 1: "하", 2: "중", 3: "상" };
   $("levelSource").textContent = source + (hint ? ` · 파일에 적힌 난이도: ${hint}` : "");
   return new Promise((resolve) => {
     const finish = (value) => { dialog.close(); resolve(value); };
     const buttons = [];
     for (let level = range.min; level <= range.max; level++) {
-      buttons.push(el("button", { class: "primary" + (level === hint ? " hint" : ""), onclick: () => finish(level) }, String(level)));
+      buttons.push(el("button", { class: "primary" + (level === hint ? " hint" : ""), onclick: () => finish(level) }, LABELS[level] || String(level)));
     }
     $("levelButtons").replaceChildren(...buttons);
     $("levelCancel").onclick = () => finish(null);
@@ -259,7 +260,7 @@ async function createDemo(synthetic) {
   } catch (e) { toast(e.message); }
 }
 function fileDifficulty(text) {
-  try { const data = JSON.parse(text); const v = data && (data.difficulty_level ?? data.level); return Number.isInteger(v) ? v : null; } catch (e) { return null; }
+  try { const data = JSON.parse(text); const v = data && (data.difficulty_level ?? data.level); return Number.isInteger(v) ? v : ({ 하: 1, 중: 2, 상: 3 }[v] ?? null); } catch (e) { return null; }
 }
 async function uploadJson(file) {
   if (!file) return;
@@ -348,7 +349,7 @@ function renderPlayer() {
   const names = state.status?.itemNames || {};
   const p = s.progress;
   box.replaceChildren(
-    el("h2", {}, s.title, " ", el("span", { class: "chip", title: "지도를 만들 때 고른 난이도" }, `난이도 ${s.difficulty.level}/${s.difficulty.max}`)),
+    el("h2", {}, s.title, " ", el("span", { class: "chip", title: "지도를 만들 때 고른 난이도" }, `난이도 ${s.difficulty.label || s.difficulty.level}`)),
     el("div", { class: "hearts", title: `HP ${s.player.hp}/${s.player.maxHp}` }, "♥".repeat(s.player.hp) + "♡".repeat(Math.max(0, s.player.maxHp - s.player.hp))),
     el("div", { class: "muted" }, `HP ${s.player.hp}/${s.player.maxHp} · ${names.recovery || "회복"} ${s.inventory.recovery ?? 0}개 · PASS ${s.inventory.pass ?? 0}개`),
     el("div", { class: "muted", style: "margin-top:8px" }, `학습 진행도 ${p.completed}/${p.total} (${p.percent}%)`),

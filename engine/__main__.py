@@ -1,7 +1,7 @@
 """Questudy 엔진 개발용 명령. 저장소 루트에서 실행한다.
 
     uv run --locked python -m engine serve                    # 브라우저 확인 페이지 (http://127.0.0.1:8001)
-    uv run --locked python -m engine new 문제.jsonl --difficulty 6   # AI가 만든 문제 JSON으로 지도 만들기 (난이도 1~10)
+    uv run --locked python -m engine new 문제.jsonl --difficulty 2   # AI가 만든 문제 JSON으로 지도 만들기 (난이도 1 하 · 2 중 · 3 상)
     uv run --locked python -m engine demo                     # 샘플 AI 결과로 지도 만들기 (난이도 5)
     uv run --locked python -m engine play .local/engine/demo/map.json
     uv run --locked python -m engine simulate --knowledge 0.3 0.5 0.7 0.9
@@ -66,12 +66,12 @@ def _ask_difficulty() -> int | None:
         return None
     while True:
         try:
-            raw = input(f"지도 난이도를 고르세요 ({MIN_DIFFICULTY}~{MAX_DIFFICULTY}): ").strip()
+            raw = input(f"지도 난이도를 고르세요 (1 하 · 2 중 · 3 상): ").strip()
         except EOFError:
             return None
         if raw.isdigit() and MIN_DIFFICULTY <= int(raw) <= MAX_DIFFICULTY:
             return int(raw)
-        print(f"  {MIN_DIFFICULTY}부터 {MAX_DIFFICULTY} 사이의 숫자를 입력해 주세요.")
+        print(f"  {MIN_DIFFICULTY}부터 {MAX_DIFFICULTY} 사이의 숫자를 입력해 주세요 (1 하 · 2 중 · 3 상).")
 
 
 # ------------------------------------------------------------------ new
@@ -400,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--page-count", type=int, help="자료 쪽수 (쪽번호 범위 검사)")
     p.add_argument("--pages", help="쪽별 텍스트 JSON — QS-4 pages.json(.local/materials/<자료ID>/pages.json) 또는 {쪽번호: 텍스트}. 쪽번호·발췌 검사에 쓴다")
     p.add_argument("--skip-invalid", action="store_true", help="잘못된 문제만 빼고 진행")
-    p.add_argument("--difficulty", type=int, help=f"지도 난이도 {MIN_DIFFICULTY}~{MAX_DIFFICULTY} (생략하면 물어봄)")
+    p.add_argument("--difficulty", type=int, help="지도 난이도 1 하 · 2 중 · 3 상 (생략하면 물어봄)")
     p.add_argument("--out")
     p.add_argument("--seed", type=int)
     p.set_defaults(func=cmd_new)
@@ -408,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("demo", help="샘플 AI 결과로 데모 지도 생성")
     p.add_argument("--out")
     p.add_argument("--synthetic", type=int, help="가짜 문제 N개로 큰 지도 생성")
-    p.add_argument("--difficulty", type=int, default=5, help=f"지도 난이도 {MIN_DIFFICULTY}~{MAX_DIFFICULTY} (기본 5)")
+    p.add_argument("--difficulty", type=int, default=2, help="지도 난이도 1 하 · 2 중 · 3 상 (기본 2)")
     p.add_argument("--seed", type=int, default=7)
     p.set_defaults(func=cmd_demo)
 

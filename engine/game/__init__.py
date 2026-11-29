@@ -16,6 +16,7 @@ from .actions import (
 from .config import GameConfig, ItemKind, RewardOption
 from .mapgen import MapGenerationError, generate_map, validate_map
 from .models import (
+    DIFFICULTY_LABELS,
     MAX_DIFFICULTY,
     MIN_DIFFICULTY,
     Battle,
@@ -46,6 +47,7 @@ from .rules import (
 from .view import build_result, build_snapshot, build_wrong_note
 
 __all__ = [
+    "DIFFICULTY_LABELS",
     "MAX_DIFFICULTY",
     "MIN_DIFFICULTY",
     "Action",

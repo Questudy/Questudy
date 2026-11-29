@@ -199,10 +199,11 @@ def test_any_field_value_gives_a_result_or_a_data_issue(field, value):
 
 
 def test_map_difficulty_level_can_come_with_the_wrapper_object():
-    qs = load_question_set({"document_id": "doc001", "difficulty_level": 7, "questions": [q()]})
-    assert qs.difficulty_level == 7
-    assert load_question_set({"document_id": "doc001", "level": 3, "questions": [q()]}).difficulty_level == 3
-    for bad in (0, 11, "7", 7.5, True, None):
+    qs = load_question_set({"document_id": "doc001", "difficulty_level": 3, "questions": [q()]})
+    assert qs.difficulty_level == 3
+    assert load_question_set({"document_id": "doc001", "level": 1, "questions": [q()]}).difficulty_level == 1
+    assert load_question_set({"document_id": "doc001", "difficulty_level": "중", "questions": [q()]}).difficulty_level == 2
+    for bad in (0, 4, "7", "최상", 2.5, True, None):
         with pytest.raises(QuestionDataError) as err:
             load_question_set({"document_id": "doc001", "difficulty_level": bad, "questions": [q()]})
         assert "difficulty_level" in err.value.issues[0].message

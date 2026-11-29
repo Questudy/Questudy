@@ -5,7 +5,7 @@
 | 모듈 | 내용 | 관련 이슈 |
 | --- | --- | --- |
 | `engine/questions.py` | AI 결과 JSON 읽기·검사(QS-5 함수 재사용)·자료별 묶음 | QS-5 연결 |
-| `engine/game` | 지도 생성(난이도 1~10)·연결성 검증·좌표 배치, 이동·공개·진행도, 순차 턴제 전투, 아이템·보상, 복기 모드·오답 노트, 종료 결과, 화면용 상태 | QS-12, QS-13, QS-14, QS-18, F7, 기능 명세 6.3 |
+| `engine/game` | 지도 생성(난이도 상·중·하)·연결성 검증·좌표 배치, 이동·공개·진행도, 순차 턴제 전투, 아이템·보상, 복기 모드·오답 노트, 종료 결과, 화면용 상태 | QS-12, QS-13, QS-14, QS-18, F7, 기능 명세 6.3 |
 | `engine/game/simulate.py` | 밸런스 시뮬레이션 | 기능 명세 6절 |
 | `engine/devserver.py`, `engine/devpage.html` | 브라우저 확인용 개발 서버(포트 8001)와 플레이 페이지. 제출용 API·화면이 아니다 | 확인용 |
 | `engine/samples` | AI 결과 예시 `sample_questions.jsonl`(24문제)과 근거 자료 `sample_pages.json`. 직접 작성한 공유 가능 자료 | 테스트·데모 |
@@ -14,7 +14,7 @@
 
 저장소 루트에서 실행한다. 처음이거나 `pull`로 의존성이 바뀌었으면 먼저 `uv sync --locked`를 실행한다. 결과는 Git에서 제외된 `.local/engine/`에 저장된다.
 
-브라우저로 확인할 때는 루트의 `dev-engine.bat`를 더블클릭하거나 `serve` 명령을 실행한다. <http://127.0.0.1:8001>이 열리며 `샘플 지도 만들기`, `AI 결과 JSON 올리기`, `예시 JSON 받기`를 쓸 수 있다. 지도를 만들 때마다 난이도(1~10)를 고르는 창이 뜬다. API 규격은 <http://127.0.0.1:8001/docs>에 있다. 지도와 진행 상태는 `.local/engine/server/`에 저장되어 서버를 다시 켜도 이어진다. 백엔드(8000)와 포트가 달라 함께 켜 둘 수 있다.
+브라우저로 확인할 때는 루트의 `dev-engine.bat`를 더블클릭하거나 `serve` 명령을 실행한다. <http://127.0.0.1:8001>이 열리며 `샘플 지도 만들기`, `AI 결과 JSON 올리기`, `예시 JSON 받기`를 쓸 수 있다. 지도를 만들 때마다 난이도(하·중·상)를 고르는 창이 뜬다. API 규격은 <http://127.0.0.1:8001/docs>에 있다. 지도와 진행 상태는 `.local/engine/server/`에 저장되어 서버를 다시 켜도 이어진다. 백엔드(8000)와 포트가 달라 함께 켜 둘 수 있다.
 
 ```sh
 uv run --locked python -m engine serve                              # 브라우저 확인 페이지 (dev-engine.bat과 같음)
@@ -27,7 +27,7 @@ uv run --locked python -m engine check 지도.json                     # 지도 
 uv run --locked python -m pytest engine/tests                       # 엔진 테스트
 ```
 
-`pyproject.toml`의 `testpaths`가 `backend/tests`만 가리키므로 엔진 테스트는 경로를 지정해 실행한다.
+`pyproject.toml`의 `testpaths`에 `engine/tests`가 들어 있어 `uv run --locked python -m pytest`만으로도 함께 실행된다.
 
 `--pages`는 QS-4가 저장한 `pages.json`(`pages`가 `{page_number, text}` 목록), `{"pages": {"1": "…"}}`, `{"1": "…"}` 모양을 받는다. QS-4 파일이면 쪽수도 함께 읽는다.
 
@@ -51,8 +51,8 @@ uv run --locked python -m pytest engine/tests                       # 엔진 테
 | `concept` (선택) | 핵심 개념 2~15자. 있으면 지도 노드 제목이 되고, 없으면 `3–4쪽 도전`처럼 표시된다. 없으면 필드를 빼고, 넣으려면 빈 문자열이 아닌 문자열로 넣는다 (`null` 불가) |
 
 - **받는 모양:** JSONL 텍스트(한 줄에 문제 하나), JSON 배열, `{"document_id", "title", "file_name", "page_count", "difficulty_level", "questions": [...]}` 객체, 여러 자료면 `{"documents": [위 객체, ...]}`. `document_id`가 다른 문제는 자료별로 나뉘어 지도 영역이 따로 생긴다.
-- **지도 난이도 (팀 결정 2026-11-29):** 사용자가 지도를 만들 때 1~10 중에서 고른다. `generate_map(sets, difficulty=7)`로 넘긴다. AI가 사용자가 고른 난이도에 맞춰 문제를 만들었다면 객체에 `"difficulty_level": 7`을 넣어 함께 보내도 된다(직접 넘긴 값이 우선). 난이도가 없으면 `difficulty_required`로 지도를 만들지 않는다. 엔진은 이 값을 지도에 저장하고 화면·결과에 보여 주기만 한다. 문제 난이도를 실제로 조절하는 것은 AI 담당 몫이다.
-- **자료 정보 필드:** 감싼 객체의 `document_id`·`title`·`file_name`은 문자열, `page_count`는 1 이상의 정수, `difficulty_level`은 1~10 정수여야 한다. 넣지 않으면 기본값을 쓰지만, 넣었다면 형식이 맞아야 한다 (`null`도 거절). 자료 정보 오류는 `skip_invalid`여도 지도를 만들지 않는다.
+- **지도 난이도 (팀 결정):** 사용자가 지도를 만들 때 상·중·하 중에서 고른다. 엔진은 1(하)·2(중)·3(상)으로 저장하고 `'하'`·`'중'`·`'상'` 문자열도 받는다. `generate_map(sets, difficulty=2)` 또는 `difficulty="중"`으로 넘긴다. 객체에 `"difficulty_level": 2`(또는 `"중"`)를 넣어 함께 보내도 된다(직접 넘긴 값이 우선). 예전(version 2) 지도에 저장된 1~10 값은 읽을 때 1~3 하, 4~7 중, 8~10 상으로 바꾼다. 난이도가 없으면 `difficulty_required`로 지도를 만들지 않는다. 엔진은 이 값을 지도에 저장하고 화면·결과에 보여 주기만 한다. 문제 난이도를 실제로 조절하는 것은 AI 담당 몫이다.
+- **자료 정보 필드:** 감싼 객체의 `document_id`·`title`·`file_name`은 문자열, `page_count`는 1 이상의 정수, `difficulty_level`은 1~3 또는 `하`·`중`·`상`이어야 한다. 넣지 않으면 기본값을 쓰지만, 넣었다면 형식이 맞아야 한다 (`null`도 거절). 자료 정보 오류는 `skip_invalid`여도 지도를 만들지 않는다.
 - **검사:** 문제마다 QS-5의 필수 필드·자료형·빈 값·난이도·정답 인덱스 검사를 실행하고, ID 중복·문서 ID 일치를 확인한다. 쪽수와 쪽별 텍스트를 알면 QS-5의 쪽번호 범위·발췌 일치 검사도 한다. 개발 서버는 `document_id`가 QS-4 자료면 `backend.materials.load_material()`로 자동으로 찾아 쓴다. 문제 하나라도 걸리면 지도를 만들지 않고 **모든 사유를 위치·문제 ID와 함께** 돌려준다(`QuestionDataError.issues`, HTTP 422). `skip_invalid=True`면 걸린 문제만 빼고 만든다.
 - **필요한 문제 수:** 자료마다 2개 이상. 노드당 몬스터 2~3마리이고 몬스터 한 마리가 문제 하나를 쓴다. 전투 노드는 약 n/2.5개(최소 1, 최대 12)이며, 노드 수가 상한에 걸리지 않으면 문제를 **모두** 쓴다. 예: 2~3문제면 전투 노드 1개, 24문제면 10개, 30문제 이상이면 12개. 상한을 넘는 문제는 지도에 여분(`spare_question_ids`)으로 저장해 둔다. 같은 문제를 두 번 쓰지 않는다.
 - **순서:** `source_page` 순으로 정렬해 중앙에 가까운 노드부터 배정한다. 파일 안의 순서는 상관없다.
@@ -73,7 +73,7 @@ _, material = load_material(material_id)
 try:
     sets = load_question_sets(ai_jsonl_text, page_count=material.page_count,
                               page_texts={p.page_number: p.text for p in material.pages})
-    game_map = generate_map(sets, difficulty=chosen_level)   # 사용자가 고른 1~10
+    game_map = generate_map(sets, difficulty=chosen_level)   # 사용자가 고른 1~3 (하·중·상)
 except (QuestionDataError, MapGenerationError) as e:
     raise HTTPException(422, e.to_dict())
 save(map=game_map.model_dump(mode="json"), state=new_play_state(game_map).model_dump(mode="json"))
@@ -122,7 +122,7 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 | `areas[]` | 자료 하나당 한 영역, 색상은 목업 순서 | `bounds`(영역 전체 사각형), `progress` |
 | `session` | 목업의 `difficulties`는 없앴다 (지도 난이도는 최상위 `difficulty`) | `phase`(explore / battle / reward / review / ended), `endReason`(completed / user_ended), `nodeFailures`, `turn`, `revision` |
 | `inventory` | `recovery`, `pass` | |
-| | | `difficulty`(`level` 1~10, `max` 10), `battle`, `reward`(보상 후보), `review`, `rules`(`wrongAnswerDamage`, `recoveryAmount`, `hpAfterFailure`) |
+| | | `difficulty`(`level` 1~3, `max` 3, `label` 하·중·상), `battle`, `reward`(보상 후보), `review`, `rules`(`wrongAnswerDamage`, `recoveryAmount`, `hpAfterFailure`) |
 
 `battle`:
 
@@ -174,7 +174,7 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 | 항목 | 현재 값 | 구분 |
 | --- | --- | --- |
 | 노드당 몬스터 | 2~3 (문제를 모두 쓰도록 배분, 노드 상한에 걸리면 평균 2.5) | 팀 결정 2026-11-29 |
-| 지도 난이도 | 1~10, 지도 생성 때 선택 | 팀 결정 2026-11-29 |
+| 지도 난이도 | 상·중·하(1~3), 지도 생성 때 선택 | 팀 결정 |
 | 최대 HP / 시작 HP | 5 / 5 (하트 5개) | 임시 |
 | 오답 피해 | 1 (`wrong_answer_damage`) | 팀 결정 |
 | 회복 소모품 회복량 | 2 | 임시 |
@@ -210,7 +210,7 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 11. HP 0으로 실패하면 그 노드에 들어오기 직전 위치로 돌아가고 HP는 최대치로 회복한다. 아이템은 돌려받지 않는다. 다시 들어가면 아직 못 푼 몬스터만 나오며, 실패 전에 맞히거나 PASS·제외한 문제는 결과가 확정된다. 실패 횟수는 노드별로 기록한다.
 12. 복기는 HP·아이템·보상·진행 기록에 영향이 없는 연습이다. 복기 결과로 문제별 결과(한 번에 정답 등)를 고치지 않는다. 오류로 제외한 문제는 복기에서 뺀다.
 13. 오답 노트에는 전투 오답, PASS한 문제, 복기 오답을 넣고, 오류로 제외한 문제는 넣지 않는다.
-14. 지도 난이도(1~10)는 저장·표시만 하고 전투 규칙(HP·피해·몬스터 수)은 바꾸지 않는다. 난이도별로 규칙을 바꿀지는 팀 결정이 필요하다.
+14. 지도 난이도(상·중·하)는 저장·표시만 하고 전투 규칙(HP·피해·몬스터 수)은 바꾸지 않는다. 난이도별로 규칙을 바꿀지는 팀 결정이 필요하다.
 
 ## 명세 문서 간 차이
 
@@ -223,7 +223,7 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 | 피해 | 오답 시 적의 턴 | 답안 제출 후 생존한 적 모두 반격 | 오답 시 HP -1, 반격 없음 (팀 결정) |
 | HP 소진 | 해당 노드 도전 종료 | 노드 실패 + 지도 전체 종료·아카이빙 | 해당 노드만 실패, 지도 계속 (팀 결정) |
 | 지도 분기 | 챕터 자동 분류 | 자료별 영역 | 자료별 영역 |
-| 난이도 | — | 난이도 결정 노드에서 상·중·하 선택 (F3) | 지도 생성 때 1~10 선택, 결정 노드 없음 (팀 결정) |
+| 난이도 | — | 난이도 결정 노드에서 상·중·하 선택 (F3) | 지도 생성 때 상·중·하 선택, 결정 노드 없음 (팀 결정) |
 | 복기·오답 노트 | 포함 | 6.3 | 구현 (클리어한 노드) |
 | 점수·통계·고급 설정 | 포함 | 보류·초기 제외 | 미구현 (문제별 시도 기록은 남겨 두어 추후 사용 가능) |
 

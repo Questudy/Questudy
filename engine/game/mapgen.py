@@ -7,7 +7,7 @@
   주변 타원 영역에 고립 구역 없이 무작위 좌표로 통합 배치한다.
 - 간선은 교차 0과 최소 이격을 유지하는 무향 평면 연결 그래프이며, 분기·합류와 인접 횡단 연결을 포함한다.
   표현상 `source → target`은 `(depth, order)` 오름차순으로 정렬해 최단 경로 선행 노드가 항상 앞에 오도록 한다.
-- 난이도는 지도를 만들 때 사용자가 1~10 중에서 고른다(팀 결정 2026-11-29). 지도 안에는
+- 난이도는 지도를 만들 때 사용자가 상·중·하(1~3) 중에서 고른다(팀 결정). 지도 안에는
   난이도 선택 노드가 없다. AI가 그 난이도로 만든 문제를 받아 그대로 배치한다.
 
 문제 배정
@@ -36,6 +36,7 @@ from ..questions import Question, QuestionSet
 from .config import GameConfig
 from .content import AREA_PALETTE, ENEMY_KINDS
 from .models import (
+    DIFFICULTY_BY_LABEL,
     MAX_DIFFICULTY,
     MIN_DIFFICULTY,
     GameMap,
@@ -70,7 +71,7 @@ START_TITLE = "출발의 광장"
 def generate_map(
     sources: list[QuestionSet],
     *,
-    difficulty: int | None = None,
+    difficulty: int | str | None = None,
     config: GameConfig | None = None,
     seed: int | None = None,
     map_id: str | None = None,
@@ -78,7 +79,7 @@ def generate_map(
 ) -> GameMap:
     """문제 묶음으로 타원형 평면 연결망 탐험 지도를 만든다.
 
-    difficulty: 사용자가 지도 생성 때 고른 난이도(1~10). 생략하면 입력 JSON의 difficulty_level을 쓴다.
+    difficulty: 사용자가 지도 생성 때 고른 난이도. 1~3 또는 '하'·'중'·'상'. 생략하면 입력 JSON의 difficulty_level을 쓴다.
     """
     config = config or GameConfig()
     seed = seed if seed is not None else secrets.randbelow(2**31)
@@ -302,16 +303,18 @@ def _assign_nodes_to_plans(web_battles: list, plans: list[_AreaPlan]) -> list[li
     return assigned
 
 
-def _resolve_difficulty(difficulty: int | None, sources: list[QuestionSet]) -> int:
+def _resolve_difficulty(difficulty: int | str | None, sources: list[QuestionSet]) -> int:
     if difficulty is None:
         levels = {s.difficulty_level for s in sources if s.difficulty_level is not None}
         if len(levels) > 1:
             raise MapGenerationError("difficulty_mismatch", "자료마다 난이도가 다릅니다. 지도 하나는 난이도 하나로 만듭니다.")
         difficulty = levels.pop() if levels else None
     if difficulty is None:
-        raise MapGenerationError("difficulty_required", f"지도 난이도({MIN_DIFFICULTY}~{MAX_DIFFICULTY})를 골라 주세요.")
+        raise MapGenerationError("difficulty_required", "지도 난이도(하·중·상)를 골라 주세요.")
+    if isinstance(difficulty, str) and difficulty in DIFFICULTY_BY_LABEL:
+        difficulty = DIFFICULTY_BY_LABEL[difficulty]
     if type(difficulty) is not int or not MIN_DIFFICULTY <= difficulty <= MAX_DIFFICULTY:
-        raise MapGenerationError("invalid_difficulty", f"난이도는 {MIN_DIFFICULTY}~{MAX_DIFFICULTY} 사이의 정수여야 합니다.")
+        raise MapGenerationError("invalid_difficulty", f"난이도는 하·중·상({MIN_DIFFICULTY}~{MAX_DIFFICULTY}) 중 하나여야 합니다.")
     return difficulty
 
 

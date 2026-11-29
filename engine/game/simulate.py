@@ -159,7 +159,7 @@ def simulate(
     source = synthetic_source(questions)
     results: list[RunResult] = []
     for run in range(runs):
-        game_map = generate_map([source], difficulty=5, config=config, seed=seed * 100_003 + run)
+        game_map = generate_map([source], difficulty=2, config=config, seed=seed * 100_003 + run)
         results.append(play(game_map, knowledge, rng))
     finished = [r for r in results if r.completed]
     return SimulationSummary(

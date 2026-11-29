@@ -5,7 +5,7 @@
 
     uv run --locked python -m engine serve          # 또는 루트의 dev-engine.bat
 
-- `/`        : 엔진 확인 페이지 (AI 결과 JSON 올리기·난이도 1~10 고르기 → 지도 → 전투·보상·복기·오답 노트·결과)
+- `/`        : 엔진 확인 페이지 (AI 결과 JSON 올리기·난이도 하·중·상 고르기 → 지도 → 전투·보상·복기·오답 노트·결과)
 - `/docs`    : 엔진 API Swagger UI
 - 저장 위치 : .local/engine/server/<지도ID>/ (map.json, state.json, questions.jsonl) — 다시 켜도 이어 하기
 
@@ -126,7 +126,7 @@ class DevStore:
 
 class DemoRequest(BaseModel):
     difficulty: int | None = None
-    """지도 난이도 1~10 (필수). 지도를 만들 때 사용자가 고른다."""
+    """지도 난이도 1 하 · 2 중 · 3 상 (필수). 지도를 만들 때 사용자가 고른다."""
     synthetic: int | None = None
     """주면 가짜 문제 N개로 큰 지도를 만든다. 없으면 샘플 AI 결과(운영체제 6쪽, 24문제)를 쓴다."""
     seed: int | None = None
@@ -195,7 +195,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         summary="AI 결과 JSON으로 지도 만들기",
         description="본문에 AI가 만든 문제 데이터를 그대로 보낸다: JSONL 텍스트, JSON 배열, "
         "또는 {document_id, title, file_name, page_count, difficulty_level, questions} 객체. "
-        "지도 난이도(1~10)는 difficulty 쿼리로 준다 (본문의 difficulty_level보다 우선). "
+        "지도 난이도(1 하 · 2 중 · 3 상)는 difficulty 쿼리로 준다 (본문의 difficulty_level보다 우선). "
         "QS-5 규칙으로 검사하고, 하나라도 잘못되면 422와 문제별 사유(issues)를 돌려준다.",
         openapi_extra={"requestBody": {"required": True, "content": {
             "application/x-ndjson": {"schema": {"type": "string"}},

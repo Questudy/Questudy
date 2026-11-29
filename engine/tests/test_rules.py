@@ -48,7 +48,7 @@ def answer(game_map, state, correct=True):
 def battle_map(count, seed=0, **config):
     """첫 전투 노드의 몬스터 수가 count(2 또는 3)인 지도를 찾아 그 전투에 들어간다."""
     for s in range(seed, seed + 500):
-        game_map = generate_map([synthetic_source(24)], difficulty=5, seed=s, config=GameConfig(**config))
+        game_map = generate_map([synthetic_source(24)], difficulty=2, seed=s, config=GameConfig(**config))
         state = new_play_state(game_map)
         for node_id in reachable_nodes(game_map, state):
             node = game_map.node(node_id)
@@ -179,9 +179,9 @@ def test_victory_reveals_children_and_requires_reward_choice():
 
 
 def test_reward_options_are_distinct_and_not_always_recovery():
-    game_map = generate_map([synthetic_source(24)], difficulty=5, seed=0)
+    game_map = generate_map([synthetic_source(24)], difficulty=2, seed=0)
     offers = [roll_reward(game_map, n) for n in game_map.battle_ids]
-    offers += [roll_reward(generate_map([synthetic_source(6)], difficulty=5, seed=s), "a1-1") for s in range(200)]
+    offers += [roll_reward(generate_map([synthetic_source(6)], difficulty=2, seed=s), "a1-1") for s in range(200)]
     assert all(len(set(o.options)) == len(o.options) == 2 for o in offers)
     assert any(all(opt.item != ItemKind.RECOVERY for opt in o.options) for o in offers)
 
@@ -285,7 +285,7 @@ def test_correct_answer_at_one_hp_is_safe():
 
 
 def test_full_map_completion_and_pass_through_cleared_nodes():
-    game_map = generate_map([synthetic_source(24)], difficulty=5, seed=11, config=GameConfig(max_hp=99))
+    game_map = generate_map([synthetic_source(24)], difficulty=2, seed=11, config=GameConfig(max_hp=99))
     state = new_play_state(game_map)
     first = first_battle(game_map, state)
     state = win(game_map, enter_battle(game_map, state, first))
@@ -306,7 +306,7 @@ def test_full_map_completion_and_pass_through_cleared_nodes():
 
 def test_merge_node_opens_after_clearing_one_parent():
     for seed in range(100):
-        game_map = generate_map([synthetic_source(24)], difficulty=5, seed=seed, config=GameConfig(max_hp=99))
+        game_map = generate_map([synthetic_source(24)], difficulty=2, seed=seed, config=GameConfig(max_hp=99))
         merge = next((i for i in game_map.battle_ids if len(game_map.parents(i)) > 1 and all(game_map.node(p).kind == NodeKind.BATTLE for p in game_map.parents(i))), None)
         if not merge:
             continue
@@ -375,7 +375,7 @@ def test_review_requires_a_cleared_battle_node(small_map, fresh):
 
 
 def test_review_replays_node_questions_without_touching_progress():
-    game_map = generate_map([synthetic_source(24)], difficulty=5, seed=11, config=GameConfig(max_hp=99))
+    game_map = generate_map([synthetic_source(24)], difficulty=2, seed=11, config=GameConfig(max_hp=99))
     state = new_play_state(game_map)
     state = answer(game_map, enter_battle(game_map, state, "a1-1"), correct=False).state  # 전투 오답 1회
     state = act(game_map, win(game_map, state), type="claim_reward", option_index=0).state
@@ -422,7 +422,7 @@ def test_review_replays_node_questions_without_touching_progress():
 
 
 def test_other_actions_are_blocked_during_review_and_end_review_stops_midway():
-    game_map = generate_map([synthetic_source(24)], difficulty=5, seed=11, config=GameConfig(max_hp=99))
+    game_map = generate_map([synthetic_source(24)], difficulty=2, seed=11, config=GameConfig(max_hp=99))
     state = clear(game_map, new_play_state(game_map), "a1-1")
     state = act(game_map, state, type="start_review", node_id="a1-1").state
     for action in (
@@ -446,7 +446,7 @@ def test_other_actions_are_blocked_during_review_and_end_review_stops_midway():
 
 
 def test_review_is_blocked_during_battle_or_reward():
-    game_map = generate_map([synthetic_source(24)], difficulty=5, seed=11, config=GameConfig(max_hp=99))
+    game_map = generate_map([synthetic_source(24)], difficulty=2, seed=11, config=GameConfig(max_hp=99))
     state = clear(game_map, new_play_state(game_map), "a1-1")
     in_battle = enter_battle(game_map, state)
     with pytest.raises(GameRuleError) as err:
@@ -460,7 +460,7 @@ def test_review_is_blocked_during_battle_or_reward():
 
 
 def test_review_works_after_the_map_has_ended():
-    game_map = generate_map([synthetic_source(24)], difficulty=5, seed=11, config=GameConfig(max_hp=99))
+    game_map = generate_map([synthetic_source(24)], difficulty=2, seed=11, config=GameConfig(max_hp=99))
     state = clear(game_map, new_play_state(game_map), "a1-1")
     state = act(game_map, state, type="move", node_id="start").state
     state = act(game_map, state, type="end_exploration").state
@@ -497,7 +497,7 @@ def test_review_skips_excluded_questions():
 
 
 def test_review_state_survives_save_and_load():
-    game_map = generate_map([synthetic_source(24)], difficulty=5, seed=11, config=GameConfig(max_hp=99))
+    game_map = generate_map([synthetic_source(24)], difficulty=2, seed=11, config=GameConfig(max_hp=99))
     state = clear(game_map, new_play_state(game_map), "a1-1")
     state = act(game_map, state, type="start_review", node_id="a1-1").state
     state = act(game_map, state, type="answer", choice_index=(game_map.questions[state.review.current()].answer_index + 1) % 4).state
