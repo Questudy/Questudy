@@ -126,8 +126,17 @@ def wait_job(client, job_id):
     raise AssertionError("작업이 끝나지 않았습니다")
 
 
-def test_generate_map_from_uploaded_pdf(client, monkeypatch):
-    material = upload_fixture(client)
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+def test_generate_map_from_uploaded_pdf(client, monkeypatch, batch):
+    if batch:
+        names = ["cache-scan.pdf", "cache-text.pdf"]
+        response = client.post("/api/materials/batch", files=[
+            ("files", (name, (FIXTURES / name).read_bytes(), "application/pdf")) for name in names
+        ])
+        assert response.status_code == 201
+        material = response.json()
+    else:
+        material = upload_fixture(client)
     llm, calls = fake_llm(material, nodes=2)
     monkeypatch.setattr(game_api, "_llm_caller", lambda: llm)
     response = client.post("/api/maps/generate", json={
@@ -140,6 +149,12 @@ def test_generate_map_from_uploaded_pdf(client, monkeypatch):
     assert "난이도: 중" in calls[1]
     row = client.get("/api/maps").json()[0]
     assert row["mapId"] == job["map_id"] and row["fileName"] == "cache-text.pdf" and row["title"] == "캐시 메모리"
+    expected = [
+        {"file_name": "cache-scan.pdf", "first_page": 1, "page_count": 1},
+        {"file_name": "cache-text.pdf", "first_page": 2, "page_count": 1},
+    ] if batch else []
+    for suffix in ("", "/result"):
+        assert client.get(f"/api/maps/{job['map_id']}{suffix}").json()["meta"]["files"] == expected
 
 
 def test_generate_stops_when_material_is_too_short(client, monkeypatch):

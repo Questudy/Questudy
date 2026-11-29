@@ -3,6 +3,15 @@ import { afterEach, test } from 'node:test';
 import { ApiError, api } from '../src/api.ts';
 
 const realFetch = globalThis.fetch;
+test('복수 PDF는 선택 순서대로 batch의 files 필드에 보낸다', async () => {
+  const files = ['첫째.pdf', '둘째.pdf'].map(name => new File(['pdf'], name));
+  globalThis.fetch = (async (url, init) => {
+    assert.equal(url, '/api/materials/batch');
+    assert.deepEqual((init!.body as FormData).getAll('files').map(f => (f as File).name), files.map(f => f.name));
+    return new Response('{}');
+  }) as typeof fetch;
+  await api.uploadMaterial(files);
+});
 afterEach(() => { globalThis.fetch = realFetch; });
 
 function reply(status: number, body: unknown) {

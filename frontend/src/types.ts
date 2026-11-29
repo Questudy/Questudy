@@ -6,7 +6,10 @@ export type NodeStatus = 'current' | 'completed' | 'available' | 'locked' | 'fai
 export type Phase = 'explore' | 'battle' | 'reward' | 'review' | 'ended';
 export type Outcome = 'first_try_correct' | 'retry_correct' | 'passed' | 'excluded' | 'unresolved';
 
+export interface MaterialFile { file_name: string; first_page: number; page_count: number }
+
 export interface MapSummary {
+  files?: MaterialFile[];
   mapId: string;
   title: string;
   fileName: string;

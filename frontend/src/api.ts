@@ -45,10 +45,11 @@ export const api = {
     request<MapSummary>(`/api/maps/${encodeURIComponent(id)}`, json('PATCH', patch)),
   deleteMap: (id: string) => request<void>(`/api/maps/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  uploadMaterial: (file: File) => {
+  uploadMaterial: (files: File[]) => {
     const form = new FormData();
-    form.append('file', file);
-    return request<Material>('/api/materials', { method: 'POST', body: form });
+    const batch = files.length > 1;
+    for (const file of files) form.append(batch ? 'files' : 'file', file);
+    return request<Material>(batch ? '/api/materials/batch' : '/api/materials', { method: 'POST', body: form });
   },
   startGeneration: (body: { material_id: string; title: string; difficulty: Difficulty; file_name: string }) =>
     request<Job>('/api/maps/generate', json('POST', body)),

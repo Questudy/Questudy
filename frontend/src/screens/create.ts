@@ -7,7 +7,8 @@ import type { Difficulty, Job, Material } from '../types.ts';
 import { DIFFICULTY_LABEL, asset, h, header, modal, primaryButton, textButton, toast, type ModalHandle } from '../ui.ts';
 
 interface Uploaded {
-  file: File;
+  files: File[];
+  label: string;
   material: Material;
 }
 
@@ -56,26 +57,30 @@ export function renderCreate(app: HTMLElement): () => void {
   // ------------------------------------------------------------------ 1. 자료 올리기
   function uploadStep(): HTMLElement {
     const error = h('p', { class: 'field-error', role: 'alert' });
-    const input = h('input', { type: 'file', accept: 'application/pdf,.pdf', class: 'visually-hidden', id: 'pdf-input' });
+    const input = h('input', { type: 'file', multiple: true, disabled: uploading, accept: 'application/pdf,.pdf', class: 'visually-hidden', id: 'pdf-input' });
     const drop = h('label', { class: `dropzone${uploading ? ' busy' : ''}`, for: 'pdf-input' },
       h('span', { class: 'scissors', 'aria-hidden': 'true' }, '✂'),
       h('img', { src: asset('icon-pdf.png'), alt: '', width: 56, height: 56 }),
       h('strong', { class: 'drop-title' }, uploading ? 'PDF를 올리는 중…' : 'PDF를 여기에 끌어다 놓으세요'),
       h('span', { class: 'accent bold' }, '또는 눌러서 파일 선택'),
-      h('span', { class: 'muted small' }, 'PDF 1개 · 10 MiB, 100쪽 이하 · 스캔한 PDF는 아직 지원하지 않아요'),
+      h('span', { class: 'muted small' }, '최대 5개 · 파일당 10 MiB, 100쪽 이하 · 선택한 순서로 한 자료에 묶어요'),
     );
-    const pick = (file: File | undefined) => file && upload(file);
-    input.addEventListener('change', () => pick(input.files?.[0]));
+    const pick = (selection?: FileList | null) => {
+      if (!selection?.length || uploading) return;
+      if (selection.length > 5) { error.textContent = 'PDF는 한 번에 5개까지 올릴 수 있어요.'; return; }
+      void upload(Array.from(selection));
+    };
+    input.addEventListener('change', () => pick(input.files));
     drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-    drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer?.files[0]); });
+    drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer?.files); });
 
     const side = h('aside', { class: 'upload-side' },
       h('h3', { class: 'label' }, '올린 자료'),
       uploaded
         ? h('div', { class: 'file-chip' },
           h('img', { src: asset('icon-pdf.png'), alt: '', width: 28, height: 28 }),
-          h('div', null, h('strong', null, uploaded.file.name), h('span', { class: 'muted small block' }, `${fileSize(uploaded.file.size)} · ${uploaded.material.page_count}쪽`)),
+          h('div', null, ...uploaded.files.map((file) => h('strong', { class: 'block' }, file.name)), h('span', { class: 'muted small block' }, `총 ${uploaded.material.page_count}쪽`)),
           h('button', { type: 'button', class: 'chip-x', 'aria-label': '올린 자료 빼기', onclick: () => { uploaded = null; draw(); } }, '×'))
         : h('p', { class: 'muted small' }, '아직 올린 자료가 없어요.'),
       h('div', { class: 'hint-box' }, h('strong', null, '이런 자료가 좋아요'), h('p', { class: 'small muted' }, '글자를 선택할 수 있는 강의 자료, 교재 PDF가 문제 만들기에 좋아요.')),
@@ -95,13 +100,14 @@ export function renderCreate(app: HTMLElement): () => void {
     );
   }
 
-  async function upload(file: File) {
+  async function upload(files: File[]) {
     uploading = true;
     draw();
     try {
-      const material = await api.uploadMaterial(file);
-      uploaded = { file, material };
-      if (!title) title = file.name.replace(/\.pdf$/i, '').slice(0, 40);
+      const material = await api.uploadMaterial(files);
+      const label = files.length === 1 ? files[0].name : `${files[0].name.slice(0, 220)} 외 ${files.length - 1}개`;
+      uploaded = { files, material, label };
+      if (!title) title = label.replace(/\.pdf$/i, '').slice(0, 40);
       uploading = false;
       draw();
     } catch (e) {
@@ -131,7 +137,7 @@ export function renderCreate(app: HTMLElement): () => void {
     return h('div', { class: 'settings' },
       h('div', { class: 'file-chip soft' },
         h('img', { src: asset('icon-pdf.png'), alt: '', width: 28, height: 28 }),
-        h('strong', null, `${u.file.name} · ${u.material.page_count}쪽`),
+        h('strong', null, `${u.label} · ${u.material.page_count}쪽`),
         h('button', { type: 'button', class: 'link bold', onclick: () => { step = 1; draw(); } }, '바꾸기'),
       ),
       h('div', { class: 'field-group' }, h('label', { class: 'label', for: 'map-title' }, '지도 이름'), titleInput, titleError),
@@ -160,7 +166,7 @@ export function renderCreate(app: HTMLElement): () => void {
     drawSteps(3);
     let job: Job;
     try {
-      job = await api.startGeneration({ material_id: u.material.material_id, title: title.trim(), difficulty, file_name: u.file.name });
+      job = await api.startGeneration({ material_id: u.material.material_id, title: title.trim(), difficulty, file_name: u.label });
     } catch (e) {
       drawSteps(2);
       const err = e as ApiError;
@@ -277,8 +283,4 @@ export function renderCreate(app: HTMLElement): () => void {
       toast((e as ApiError).message, 'error');
     }
   }
-}
-
-function fileSize(bytes: number): string {
-  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB`;
 }

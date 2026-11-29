@@ -31,6 +31,8 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
   let pendingEnd = false;
   let camera = { x: 0, y: 0, zoom: 0.8 };
   let cameraReady = false;
+  let lastMapNodes: MapNode[] = [];
+  let miniResize: ResizeObserver | undefined;
   let disposed = false;
   let popup: ModalHandle | null = null;
 
@@ -47,7 +49,7 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       primaryButton('내 지도로', () => { location.hash = '#/maps'; })));
   });
 
-  return () => { disposed = true; popup?.close(); };
+  return () => { disposed = true; miniResize?.disconnect(); popup?.close(); };
 
   // ------------------------------------------------------------------ 행동
   async function act(action: Record<string, unknown>): Promise<GameEvent[] | null> {
@@ -103,6 +105,7 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
   // ------------------------------------------------------------------ 그리기
   function draw() {
     if (!snap) return;
+    miniResize?.disconnect();
     drawTop(snap);
     const inBattle = snap.session.phase === 'battle' || feedback !== null;
     if (inBattle) {
@@ -166,7 +169,8 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
     }
 
     const world = h('div', { class: 'world', style: `width:${width}px;height:${height}px` });
-    world.append(...fog(s), ...trees(s), svg);
+    world.append(...fog(s, lastMapNodes), ...trees(s), svg);
+    lastMapNodes = s.nodes;
     for (const area of s.areas) {
       const start = s.nodes.find((n) => n.kind === 'start');
       const first = area.nodeIds.map((id) => nodes.get(id)).find((n) => n && n.kind === 'battle');
@@ -179,8 +183,23 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
 
     const viewport = h('div', { class: 'map-viewport', tabindex: 0, 'aria-label': '탐험 지도. 드래그로 움직이고 휠로 확대해요' }, world);
     const panel = nodePanel(s, selected ? nodes.get(selected) ?? null : null, reachable);
+    const mini = svg.cloneNode(true) as SVGSVGElement;
+    mini.setAttribute('class', 'minimap');
+    mini.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    mini.setAttribute('aria-label', '미니맵. 누르거나 드래그해서 보이는 위치를 옮겨요');
+    for (const n of s.nodes) {
+      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      dot.setAttribute('cx', String(n.x)); dot.setAttribute('cy', String(n.y));
+      dot.setAttribute('r', n.id === s.session.currentNodeId ? '28' : '18');
+      dot.setAttribute('fill', n.id === s.session.currentNodeId ? '#a63f30' : n.cleared ? '#458261' : '#a88029');
+      mini.append(dot);
+    }
+    const frame = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    frame.setAttribute('class', 'minimap-frame');
+    mini.append(frame);
     const root = h('div', { class: 'map-screen' },
       viewport,
+      mini,
       panel,
       h('div', { class: 'legend' },
         h('span', null, h('img', { src: asset('node-cleared.png'), alt: '' }), '클리어'),
@@ -195,7 +214,25 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       ),
     );
 
-    const apply = () => { world.style.transform = `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`; };
+    const apply = () => {
+      world.style.transform = `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`;
+      frame.setAttribute('x', String(-camera.x / camera.zoom));
+      frame.setAttribute('y', String(-camera.y / camera.zoom));
+      frame.setAttribute('width', String(viewport.clientWidth / camera.zoom));
+      frame.setAttribute('height', String(viewport.clientHeight / camera.zoom));
+    };
+    const panMini = (e: PointerEvent) => {
+      const transform = mini.getScreenCTM();
+      if (!transform) return;
+      const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(transform.inverse());
+      camera.x = viewport.clientWidth / 2 - Math.max(0, Math.min(width, p.x)) * camera.zoom;
+      camera.y = viewport.clientHeight / 2 - Math.max(0, Math.min(height, p.y)) * camera.zoom;
+      apply();
+    };
+    mini.onpointerdown = (e) => { mini.setPointerCapture(e.pointerId); panMini(e); };
+    mini.onpointermove = (e) => { if (mini.hasPointerCapture(e.pointerId)) panMini(e); };
+    miniResize = new ResizeObserver(apply);
+    miniResize.observe(viewport);
     const centerOn = (id: string) => {
       const n = nodes.get(id);
       const rect = viewport.getBoundingClientRect();
@@ -306,16 +343,17 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
   }
 
   // 미발견 영역을 덮는 구름. 발견한 노드에서 멀리 떨어진 격자점마다 구름을 둔다.
-  function fog(s: Snapshot): HTMLElement[] {
+  function fog(s: Snapshot, previous: MapNode[]): HTMLElement[] {
     const out: HTMLElement[] = [];
     const clouds = ['cloud-white.png', 'cloud-blue.png', 'cloud-purple.png'];
     const step = 210;
     for (let y = -60; y < s.world.height + 60; y += step * 0.7) {
       for (let x = -80 + ((y / step) % 2) * 100; x < s.world.width + 80; x += step) {
         const near = s.nodes.reduce((d, n) => Math.min(d, Math.hypot(n.x - x, n.y - y)), Infinity);
-        if (near < 250) continue;
+        const lifting = near < 250;
+        if (lifting && (!previous.length || previous.some(n => Math.hypot(n.x - x, n.y - y) < 250))) continue;
         const k = Math.abs(Math.round(x * 7 + y * 13)) % 3;
-        out.push(h('img', { class: 'fog', src: asset(clouds[k]), alt: '', style: `left:${x}px;top:${y}px;--s:${0.9 + (k * 0.15)}` }));
+        out.push(h('img', { class: lifting ? 'fog lifting' : 'fog', src: asset(clouds[k]), alt: '', style: `left:${x}px;top:${y}px;--s:${0.9 + (k * 0.15)}` }));
       }
     }
     return out;
@@ -350,7 +388,9 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       const isCurrent = !feedback && e.status === 'current';
       const canTarget = !feedback && e.status === 'waiting' && !busy;
       const stamp = e.status === 'defeated' ? '처치!' : e.status === 'passed' ? 'PASS' : e.status === 'excluded' ? '제외' : '';
-      const justHit = feedback && e.slot === feedback.slot;
+      const justHit = feedback?.kind === 'correct' && e.slot === feedback.slot;
+      const defeated = e.status === 'defeated';
+      const pose = m.image.replace('.png', '-defeated.webp');
       return h('button', {
         type: 'button',
         class: `enemy ${e.status}${isCurrent ? ' targeted' : ''}${justHit ? ' hit' : ''}${wrongNotice && isCurrent ? ' strike' : ''}`,
@@ -360,7 +400,10 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       },
         isCurrent ? h('span', { class: 'target-mark', 'aria-hidden': 'true' }, '▼') : '',
         h('span', { class: 'enemy-tag' }, h('strong', null, `문제 ${e.slot + 1}`), ` ${m.name}`),
-        h('img', { src: asset(m.image), alt: '' }),
+        h('span', { class: 'enemy-pose' },
+          h('img', { src: asset(defeated ? pose : m.image), alt: '' }),
+          justHit ? h('img', { class: 'impact-pose', src: asset(m.image.replace('.png', '-hit.webp')), alt: '' }) : ''),
+        justHit ? h('span', { class: 'paper-scraps', 'aria-hidden': 'true' }) : '',
         stamp ? h('span', { class: 'stamp' }, stamp) : '',
         wrongNotice && isCurrent ? h('span', { class: 'burst' }, `-${s.rules.wrongAnswerDamage}`) : '',
       );
@@ -419,7 +462,7 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       h('div', { class: 'explain' },
         h('strong', null, '해설'),
         h('p', null, f.reveal.explanation),
-        h('p', { class: 'small' }, h('span', { class: 'page-chip' }, `${s.meta.fileName || '자료'} · ${f.reveal.sourcePage}쪽`), ` “${f.reveal.sourceExcerpt}”`),
+        h('p', { class: 'small' }, h('span', { class: 'page-chip' }, sourceLabel(s, f.reveal.sourcePage)), ` “${f.reveal.sourceExcerpt}”`),
       ),
       h('div', { class: 'card-foot' },
         h('p', { class: 'small muted' }, f.kind === 'correct' ? '맞힌 문제는 결과 화면의 학습 기록에 남아요.' : '이 문제는 결과에 따로 기록돼요.'),
@@ -517,7 +560,7 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       const detail = h('div', { class: 'again-detail', hidden: true },
         h('p', null, h('strong', null, '정답 '), q.options[q.reveal!.answerIndex]),
         h('p', { class: 'small' }, q.reveal!.explanation),
-        h('p', { class: 'small muted' }, `${q.reveal!.sourcePage}쪽 · “${q.reveal!.sourceExcerpt}”`),
+        h('p', { class: 'small muted' }, `${sourceLabel(result, q.reveal!.sourcePage)} · “${q.reveal!.sourceExcerpt}”`),
       );
       return h('li', null,
         h('div', { class: 'again-row' },
@@ -557,4 +600,9 @@ function segDist(px: number, py: number, a: MapNode, b: MapNode): number {
   const len = dx * dx + dy * dy || 1;
   const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / len));
   return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy));
+}
+
+function sourceLabel(s: Snapshot | Result, page: number): string {
+  const file = s.meta.files?.find(f => page >= f.first_page && page < f.first_page + f.page_count);
+  return file ? `${file.file_name} · ${page - file.first_page + 1}쪽` : `${s.meta.fileName || '자료'} · ${page}쪽`;
 }

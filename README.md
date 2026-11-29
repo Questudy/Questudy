@@ -4,7 +4,7 @@
 
 ## 목표와 현재 단계
 
-사용자가 올린 학습 자료로 문제를 생성하고, 중앙 출발점에서 전방위 360° 타원형 연결망으로 확장되는 탐험 지도와 턴제 전투로 학습을 진행한다. 첫 구현은 PDF 한 개로 문제 생성부터 전투 노드 하나와 결과 확인까지 연결한다.
+사용자가 올린 PDF 1~5개로 문제와 탐험 지도 하나를 생성한다. 중앙 출발점에서 사방으로 이어지는 길을 탐험하고, 턴제 전투에서 문제를 푼 뒤 결과를 확인한다.
 
 현재 제출용 화면(`frontend/`, Figma '04 · 최종 시안')에서 PDF 업로드 → 지도 설정 → AI 문제 생성 → 탐험 지도 → 전투 → 보상 → 결과까지 이어진다. 화면은 백엔드 한 곳(`backend/`, 포트 8000)만 호출하고, 백엔드는 자료 처리(QS-4), 문제 생성(QS-6), 게임 판정(`engine/`)을 연결한다.
 
@@ -66,6 +66,7 @@ npm run dev
 | `GET /api/health` | `200`, `{"status":"ok"}` |
 | `POST /api/sample` | 문자열 검증 후 `200`, 앞뒤 공백을 제거한 메시지 반환 |
 | `POST /api/materials` | `multipart/form-data`의 `file` 필드로 PDF 한 개를 보내면 `201`과 페이지별 결과 반환 |
+| `POST /api/materials/batch` | `files` 필드로 PDF 1~5개를 보내면 선택 순서로 합친 자료 ID와 파일별 시작 쪽을 반환. 파일마다 10 MiB·100쪽 이하이며 하나라도 실패하면 전체 요청을 거절 |
 | `GET /api/materials/{material_id}/source` | 보관한 원본 PDF 반환 (`application/pdf`). 없는 자료 ID는 `404 material_not_found` |
 | `POST /api/maps/generate` | 자료 ID·지도 이름·난이도(`easy`/`normal`/`hard`)로 지도 만들기 시작 (`202`, 작업 ID). LLM 2회 호출 |
 | `GET /api/maps/jobs/{job_id}` | 지도 만들기 진행 상태 (`reading`→`scope`→`questions`→`map`→`done` 또는 `failed`) |

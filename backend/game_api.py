@@ -25,7 +25,7 @@ from uuid import UUID
 from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
-from backend.materials import load_material
+from backend.materials import CombinedMaterial, MaterialFile, load_material
 from engine.game import (
     GameMap,
     GameRuleError,
@@ -78,6 +78,7 @@ class MapMeta(BaseModel):
     title: str
     file_name: str = ""
     page_count: int = 0
+    files: list[MaterialFile] = Field(default_factory=list)
     material_id: str | None = None
     difficulty: Difficulty
     favorite: bool = False
@@ -160,6 +161,7 @@ def _summary(game_map: GameMap, state: PlayState, meta: MapMeta) -> dict:
         "title": meta.title,
         "fileName": meta.file_name,
         "pageCount": meta.page_count,
+        "files": [f.model_dump() for f in meta.files],
         "difficulty": meta.difficulty,
         "favorite": meta.favorite,
         "status": state.status.value,
@@ -176,13 +178,13 @@ def _map_id() -> str:
 
 def _build_and_store(question_data: dict, title: str, difficulty: Difficulty, *, file_name: str,
                      page_count: int, material_id: str | None,
-                     page_texts: dict[int, str] | None = None) -> str:
+                     files: list[MaterialFile] | None = None, page_texts: dict[int, str] | None = None) -> str:
     """검증한 문제로 지도를 만들어 저장하고 지도 ID를 돌려준다."""
     sets = load_question_sets(question_data, page_count=page_count or None, page_texts=page_texts)
     game_map = generate_map(sets, difficulty=DIFFICULTY[difficulty][1], map_id=_map_id(), title=title)
     now = time.time()
     meta = MapMeta(map_id=game_map.id, title=title, file_name=file_name, page_count=page_count,
-                   material_id=material_id, difficulty=difficulty, created_at=now, updated_at=now)
+                   material_id=material_id, files=files or [], difficulty=difficulty, created_at=now, updated_at=now)
     questions = [q for s in sets for q in s.questions]
     store.add(game_map, meta, questions_to_jsonl(questions))
     return game_map.id
@@ -217,7 +219,7 @@ def _llm_caller() -> Callable[[str], str]:
 
 
 def _run_generation(job: Job, material_id: UUID, title: str, difficulty: Difficulty, file_name: str,
-                    page_count: int, page_texts: dict[int, str], llm: Callable[[str], str]) -> None:
+                    page_count: int, page_texts: dict[int, str], llm: Callable[[str], str], files: list[MaterialFile]) -> None:
     from backend.question_generator import estimate_scope, generate_questions
 
     def update(**fields) -> None:
@@ -242,7 +244,7 @@ def _run_generation(job: Job, material_id: UUID, title: str, difficulty: Difficu
         data = {"document_id": str(material_id), "title": title, "file_name": file_name,
                 "page_count": page_count, "questions": questions}
         map_id = _build_and_store(data, title, difficulty, file_name=file_name, page_count=page_count,
-                                  material_id=str(material_id), page_texts=page_texts)
+                                  material_id=str(material_id), page_texts=page_texts, files=files)
         update(status="done", stage="done", map_id=map_id)
         log.info("완료 job=%s 지도=%s 문제=%d", job.job_id[:8], map_id, len(questions))
     except (QuestionDataError, MapGenerationError, ValueError) as exc:
@@ -284,7 +286,8 @@ def start_generation(body: GenerateRequest) -> dict:
         _jobs[job.job_id] = job
     threading.Thread(
         target=_run_generation,
-        args=(job, body.material_id, body.title, body.difficulty, body.file_name, material.page_count, page_texts, llm),
+        args=(job, body.material_id, body.title, body.difficulty, body.file_name, material.page_count, page_texts, llm,
+              material.files if isinstance(material, CombinedMaterial) else []),
         daemon=True,
     ).start()
     return job.model_dump()

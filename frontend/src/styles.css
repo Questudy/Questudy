@@ -227,6 +227,11 @@ button.item-count:disabled { cursor: default; }
 
 /* ---------- 탐험 지도 (04-1) ---------- */
 .map-screen { position: absolute; inset: 0; }
+.minimap { position: absolute; left: 24px; bottom: 80px; width: clamp(108px, 13vw, 180px); height: auto; max-height: 20vh; border: 2px solid #8d795e; border-radius: 5px; background: #fbf3db; box-shadow: var(--qs-shadow); cursor: crosshair; touch-action: none; z-index: 5; }
+.minimap .edge { stroke-width: 12; stroke-dasharray: none; }
+.minimap-frame { fill: #608a711a; stroke: #486e58; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.fog.lifting { animation: fog-lifts .85s ease-out forwards; }
+@keyframes fog-lifts { to { opacity: 0; transform: translate(-45%, -60%) scale(1.14); } }
 .map-viewport { position: absolute; inset: 0; overflow: hidden; background: #ebe2c8; cursor: grab; touch-action: none; }
 .map-viewport:active { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: url('/assets/map-ground.png') 0 0 / 700px; }
@@ -276,8 +281,24 @@ button.item-count:disabled { cursor: default; }
 .enemy.targeted::after { background: none; border: 3px dashed var(--qs-red); }
 .enemy.defeated img, .enemy.passed img, .enemy.excluded img { filter: grayscale(1) brightness(1.15) opacity(0.85); }
 .enemy:disabled { cursor: default; }
-.enemy.strike img { animation: shake 0.4s; }
-.enemy.hit img { animation: hop 0.5s; }
+.enemy-pose { position: relative; display: grid; place-items: center; }
+.enemy-pose img { grid-area: 1 / 1; }
+.enemy.waiting .enemy-pose { animation: monster-breathe 2.2s ease-in-out infinite; }
+.enemy.targeted .enemy-pose { animation: monster-ready .7s ease-in-out infinite alternate; }
+.enemy.strike .enemy-pose { animation: enemy-lunge .42s ease-in-out; }
+.enemy.hit .enemy-pose { animation: hop .45s; }
+.enemy.hit .impact-pose { animation: impact-out .38s forwards; filter: none; }
+.paper-scraps::before, .paper-scraps::after { content: ''; position: absolute; left: 50%; top: 45%; width: 11px; height: 8px; background: #d97668; animation: scrap-fly .6s ease-out forwards; --travel: -65px; }
+.paper-scraps::after { background: #e7bb59; --travel: 65px; }
+@keyframes scrap-fly { to { transform: translate(var(--travel), -32px) rotate(180deg); opacity: 0; } }
+@keyframes monster-breathe { 50% { transform: translateY(-5px) rotate(1deg); } }
+@keyframes monster-ready { to { transform: translateY(-8px) scale(1.025); } }
+@keyframes impact-out { 0%, 65% { opacity: 1; } to { opacity: 0; } }
+@keyframes enemy-lunge { 40% { transform: translateY(8px) scale(1.10); } }
+@media (prefers-reduced-motion: reduce) {
+  .fog.lifting, .enemy .impact-pose, .paper-scraps { display: none; }
+  .enemy.waiting .enemy-pose, .enemy.targeted .enemy-pose, .enemy.hit .enemy-pose, .enemy.strike .enemy-pose, .enemy .burst, .question-card .wrong-banner { animation: none; }
+}
 @keyframes shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
 @keyframes hop { 40% { transform: translateY(-14px); } }
 .enemy-tag { background: #fff; padding: 2px 8px; font-size: 12px; box-shadow: var(--qs-shadow); }
