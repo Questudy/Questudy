@@ -104,24 +104,22 @@ def test_questions_follow_page_order_from_the_center():
     assert first_pages == sorted(first_pages)
 
 
-def test_each_area_has_a_single_entrance_from_the_start():
+def test_start_opens_multiple_directions_in_elliptical_web():
     game_map = generate_map([synthetic_source(24)], difficulty=5, seed=2)
-    assert game_map.children("start") == ["a1-1"]
-    assert game_map.parents("a1-1") == ["start"]
+    entrances = game_map.children("start")
+    assert 3 <= len(entrances) <= 5
+    assert "a1-1" in entrances
+    assert all("start" in game_map.parents(nid) for nid in entrances)
 
 
-def test_areas_connect_only_through_the_start():
+def test_multiple_sources_merge_into_unified_elliptical_web():
     sources = [synthetic_source(8, document_id=f"doc{i}") for i in range(4)]
     game_map = generate_map(sources, difficulty=5, seed=2)
     assert validate_map(game_map) == []
-    assert len(game_map.children("start")) == 4
-    for edge in game_map.edges:
-        if edge.source != "start":
-            assert game_map.node(edge.source).area_id == game_map.node(edge.target).area_id
-    # 네 영역이 서로 다른 방향(사분면)으로 펼쳐진다
-    directions = {(a.dx, a.dy) for a in game_map.areas}
-    assert len(directions) == 4
-    assert all(abs(abs(a.angle - b.angle) % (2 * math.pi)) > 0.5 for a in game_map.areas for b in game_map.areas if a is not b)
+    assert len(game_map.areas) == 4
+    assert all(len(a.node_ids) >= 1 for a in game_map.areas)
+    # 초기 버전은 복수 자료도 영역 격리 없이 전방위 타원형 평면 연결망으로 통합 배치한다
+    assert sum(len(a.node_ids) for a in game_map.areas) == len(game_map.battle_ids)
 
 
 def test_branching_and_merging_occur():

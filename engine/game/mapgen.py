@@ -1,27 +1,36 @@
-"""탐험 지도 생성 (QS-12 분기 지도·노드별 문제, 웹형 지도 알고리즘).
+"""탐험 지도 생성 (QS-12 분기 지도·노드별 문제, 타원형 평면 연결망 통합).
 
 구조
-- 중앙 출발점 → 자료마다 한 방향으로 펼쳐지는 영역. 영역끼리는 출발점으로만 이어진다.
-- 영역의 첫 전투 노드(입구)는 하나이고, 그 뒤로 전투 노드가 층(깊이)별로 1~3개씩 놓인다.
-- 이웃한 두 층 사이 간선은 서로 엇갈리지 않는 단조 경로로 만든다. 그래서 모든 노드는 앞층에
-  부모가 하나 이상, 뒤층에 자식이 하나 이상 있고(고립 노드 없음), 분기와 합류가 생긴다.
+- 그래프 토폴로지와 2D 좌표는 `backend.map_generator.generate_web_map()`의
+  전방위 360° 타원형 평면 연결망(Elliptical Web) 알고리즘을 단일 진실 원천으로 사용한다.
+- 초기 버전에서는 단일·복수 자료 모두 별도 자료 영역을 격리하지 않고 중앙 출발점(`start`)
+  주변 타원 영역에 고립 구역 없이 무작위 좌표로 통합 배치한다.
+- 간선은 교차 0과 최소 이격을 유지하는 무향 평면 연결 그래프이며, 분기·합류와 인접 횡단 연결을 포함한다.
+  표현상 `source → target`은 `(depth, order)` 오름차순으로 정렬해 최단 경로 선행 노드가 항상 앞에 오도록 한다.
 - 난이도는 지도를 만들 때 사용자가 1~10 중에서 고른다(팀 결정 2026-11-29). 지도 안에는
   난이도 선택 노드가 없다. AI가 그 난이도로 만든 문제를 받아 그대로 배치한다.
 
 문제 배정
 - 노드당 몬스터 2~3마리, 몬스터 한 마리가 문제 하나를 낸다. 같은 문제를 두 번 쓰지 않는다.
-- 전투 노드 수는 문제 수에 맞춘다 (약 문제 수 ÷ 2.5, 최대 12). 최소 구성(문제 2개)도 못 만들면
+- 전투 노드 수는 문제 수에 맞춘다 (약 문제 수 ÷ 2.5, 자료당 최대 12). 최소 구성(문제 2개)도 못 만들면
   MapGenerationError를 낸다. 지도에 다 못 넣은 문제는 버리지 않고 area.spare_question_ids로 보관한다.
-- 문제를 쪽번호 순으로 정렬해 중앙에 가까운 노드부터 나눠 준다. 중앙에서 멀어질수록 자료의 뒷부분을 다룬다.
+- 문제를 쪽번호 순으로 정렬해 중앙에 가까운 노드(낮은 depth)부터 나눠 준다.
 """
 
 from __future__ import annotations
 
+from collections import deque
 import math
 import random
 import secrets
-from dataclasses import dataclass, field
-from itertools import pairwise
+from dataclasses import dataclass
+
+from backend.map_generator import (
+    MapGenerationInput,
+    WebLayoutConfig,
+    _segments_intersect,
+    generate_web_map,
+)
 
 from ..questions import Question, QuestionSet
 from .config import GameConfig
@@ -53,7 +62,6 @@ class _AreaPlan:
     source: QuestionSet
     pool: list[Question]
     battle_nodes: int = 0
-    layers: list[list[str]] = field(default_factory=list)
 
 
 START_TITLE = "출발의 광장"
@@ -68,7 +76,7 @@ def generate_map(
     map_id: str | None = None,
     title: str | None = None,
 ) -> GameMap:
-    """문제 묶음으로 지도를 만든다.
+    """문제 묶음으로 타원형 평면 연결망 탐험 지도를 만든다.
 
     difficulty: 사용자가 지도 생성 때 고른 난이도(1~10). 생략하면 입력 JSON의 difficulty_level을 쓴다.
     """
@@ -84,22 +92,127 @@ def generate_map(
 
     plans = [_plan_area(s, config) for s in sources]
     _assign_node_budget(plans, config)
+    total_battles = sum(plan.battle_nodes for plan in plans)
 
-    nodes: list[MapNode] = [MapNode(id="start", kind=NodeKind.START, title=START_TITLE)]
-    edges: list[MapEdge] = []
+    # 1) backend.map_generator의 타원형 평면 연결망 생성 (그래프 + 2D 좌표 단일 소스)
+    web_graph = generate_web_map(
+        MapGenerationInput(
+            battle_node_count=total_battles,
+            seed=seed,
+            config=WebLayoutConfig(),
+        )
+    )
+
+    # 2) 엔진 월드 크기(config.world_width x world_height)에 균일 스케일로 정규화
+    scaled_coords = _scale_to_engine_world(web_graph, config)
+    start_x, start_y = scaled_coords[web_graph.start_node_id]
+
+    # 3) 타원형 그래프의 전투 노드를 중앙 가까운 순(depth, 각도)으로 정렬해 자료별 배정
+    web_battles = [n for n in web_graph.nodes if n.kind == "battle"]
+    web_battles.sort(
+        key=lambda n: (
+            n.depth,
+            math.atan2(scaled_coords[n.id][1] - start_y, scaled_coords[n.id][0] - start_x)
+            % (2.0 * math.pi),
+        )
+    )
+
+    area_web_nodes = _assign_nodes_to_plans(web_battles, plans)
+
+    nodes: list[MapNode] = [
+        MapNode(
+            id="start",
+            kind=NodeKind.START,
+            title=START_TITLE,
+            depth=0,
+            x=start_x,
+            y=start_y,
+        )
+    ]
     areas: list[MapArea] = []
     questions: dict[str, Question] = {}
-    angles = _area_angles(len(plans))
+    id_map: dict[str, str] = {web_graph.start_node_id: "start"}
+    depth_by_id: dict[str, int] = {"start": 0}
 
-    for index, plan in enumerate(plans):
+    for index, (plan, assigned) in enumerate(zip(plans, area_web_nodes, strict=True)):
         area_id = f"a{index + 1}"
-        area_nodes, area_edges, used = _build_area(area_id, plan, config, rng)
-        edges.append(MapEdge(source="start", target=area_nodes[0].id))
+        # 자료 내에서도 중앙에 가까운(depth 낮은) 노드부터 순번과 쪽번호 순 문제를 배정한다.
+        assigned_sorted = sorted(
+            assigned,
+            key=lambda n: (
+                n.depth,
+                math.atan2(scaled_coords[n.id][1] - start_y, scaled_coords[n.id][0] - start_x)
+                % (2.0 * math.pi),
+            ),
+        )
+        counts = _enemy_counts(plan.battle_nodes, len(plan.pool), config, rng)
+        area_nodes: list[MapNode] = []
+        used: set[str] = set()
+        cursor = 0
+        q_lookup = {q.id: q for q in plan.pool}
+
+        for seq, (web_node, monster_count) in enumerate(zip(assigned_sorted, counts, strict=True), start=1):
+            engine_id = f"{area_id}-{seq}"
+            id_map[web_node.id] = engine_id
+            depth_by_id[engine_id] = web_node.depth
+            nx, ny = scaled_coords[web_node.id]
+
+            picked = plan.pool[cursor : cursor + monster_count]
+            cursor += monster_count
+            qids = [q.id for q in picked]
+            used.update(qids)
+            pages = [q.source_page for q in picked]
+            page_range = (min(pages), max(pages))
+            concepts: list[str] = []
+            for qid in qids:
+                concept = q_lookup[qid].concept
+                if concept and concept not in concepts:
+                    concepts.append(concept)
+            page_label = (
+                f"{page_range[0]}쪽"
+                if page_range[0] == page_range[1]
+                else f"{page_range[0]}–{page_range[1]}쪽"
+            )
+
+            area_nodes.append(
+                MapNode(
+                    id=engine_id,
+                    kind=NodeKind.BATTLE,
+                    area_id=area_id,
+                    sequence=seq,
+                    depth=web_node.depth,
+                    x=nx,
+                    y=ny,
+                    title=concepts[0] if concepts else f"{page_label} 도전",
+                    description=f"{plan.source.title} {page_label} 내용을 확인하는 전투예요.",
+                    concepts=concepts[:3],
+                    monster_count=monster_count,
+                    enemy_kinds=[rng.choice(ENEMY_KINDS)[0] for _ in range(monster_count)],
+                    question_ids=qids,
+                    pages=page_range,
+                )
+            )
+
         nodes.extend(area_nodes)
-        edges.extend(area_edges)
         spare = [q for q in plan.pool if q.id not in used]
-        questions.update({q.id: q for q in plan.pool})
+        questions.update(q_lookup)
         palette = AREA_PALETTE[index % len(AREA_PALETTE)]
+
+        xs = [n.x for n in area_nodes]
+        ys = [n.y for n in area_nodes]
+        pad = 80.0
+        bounds = (
+            round(min(xs) - pad, 1),
+            round(min(ys) - pad, 1),
+            round(max(xs) - min(xs) + 2 * pad, 1),
+            round(max(ys) - min(ys) + 2 * pad, 1),
+        )
+        mx = sum(xs) / len(xs)
+        my = sum(ys) / len(ys)
+        angle = math.atan2(my - start_y, mx - start_x) % (2.0 * math.pi)
+        label_y = round(max(45.0, min(ys) - 42.0), 1)
+        label_x = round(mx, 1)
+
         areas.append(
             MapArea(
                 id=area_id,
@@ -108,12 +221,29 @@ def generate_map(
                 document_title=plan.source.title,
                 page_count=plan.source.page_count,
                 name=plan.source.title,
-                angle=angles[index],
+                angle=angle,
+                dx=round(math.cos(angle)),
+                dy=round(math.sin(angle)),
+                label=(label_x, label_y),
+                bounds=bounds,
                 node_ids=[n.id for n in area_nodes],
                 spare_question_ids=[q.id for q in spare],
                 **palette,
             )
         )
+
+    # 4) 간선 매핑 및 정렬: source는 항상 depth가 작거나 같은 쪽, parents[0]이 최단 경로 부모가 되도록 정렬
+    node_order = {n.id: idx for idx, n in enumerate(nodes)}
+    edge_tuples: list[tuple[tuple[int, int, int, int], str, str]] = []
+    for web_edge in web_graph.edges:
+        u = id_map[web_edge.from_id]
+        v = id_map[web_edge.to_id]
+        if (depth_by_id[u], node_order[u]) > (depth_by_id[v], node_order[v]):
+            u, v = v, u
+        sort_key = (depth_by_id[u], node_order[u], depth_by_id[v], node_order[v])
+        edge_tuples.append((sort_key, u, v))
+    edge_tuples.sort(key=lambda item: item[0])
+    edges = [MapEdge(source=u, target=v) for _, u, v in edge_tuples]
 
     game_map = GameMap(
         id=map_id or f"map-{seed:08x}",
@@ -126,11 +256,50 @@ def generate_map(
         edges=edges,
         questions=questions,
     )
-    _layout(game_map, plans, config)
     problems = validate_map(game_map)
     if problems:  # 생성 규칙 위반은 버그이므로 지도 대신 오류를 돌려준다.
         raise MapGenerationError("invalid_map", "지도 검증에 실패했습니다.", problems=problems)
     return game_map
+
+
+def _scale_to_engine_world(web_graph, config: GameConfig) -> dict[str, tuple[float, float]]:
+    """타원형 연결망의 좌표를 엔진 월드 크기(world_width x world_height) 안에 균일 스케일로 맞춘다."""
+    src_cx = web_graph.world.width / 2.0
+    src_cy = web_graph.world.height / 2.0
+    relative = {n.id: (n.x - src_cx, n.y - src_cy) for n in web_graph.nodes}
+
+    margin = 110.0
+    max_x = max((abs(rx) for rx, _ in relative.values()), default=1.0) or 1.0
+    max_y = max((abs(ry) for _, ry in relative.values()), default=1.0) or 1.0
+    scale = min(
+        1.0,
+        (config.world_width / 2.0 - margin) / max_x,
+        (config.world_height / 2.0 - margin) / max_y,
+    )
+    dst_cx = config.world_width / 2.0
+    dst_cy = config.world_height / 2.0
+    return {
+        nid: (round(dst_cx + rx * scale, 1), round(dst_cy + ry * scale, 1))
+        for nid, (rx, ry) in relative.items()
+    }
+
+
+def _assign_nodes_to_plans(web_battles: list, plans: list[_AreaPlan]) -> list[list]:
+    """영역 격리 없이 전방위 타원형 노드들을 각 자료의 노드 예산만큼 고르게 배정한다."""
+    if len(plans) == 1:
+        return [list(web_battles)]
+
+    assigned: list[list] = [[] for _ in plans]
+    remaining = [plan.battle_nodes for plan in plans]
+    cursor = 0
+    for node in web_battles:
+        # 아직 예산이 남은 자료에 라운드로빈으로 배정해 모든 자료가 중앙~외곽에 고르게 섞이도록 한다.
+        while remaining[cursor] == 0:
+            cursor = (cursor + 1) % len(plans)
+        assigned[cursor].append(node)
+        remaining[cursor] -= 1
+        cursor = (cursor + 1) % len(plans)
+    return assigned
 
 
 def _resolve_difficulty(difficulty: int | None, sources: list[QuestionSet]) -> int:
@@ -210,150 +379,9 @@ def _enemy_counts(battle_nodes: int, usable: int, config: GameConfig, rng: rando
     return counts
 
 
-def _layer_widths(total: int, max_width: int, rng: random.Random) -> list[int]:
-    widths: list[int] = []
-    previous = 1
-    remaining = total
-    while remaining > 0:
-        options = list(range(1, min(max_width, remaining) + 1))
-        weights = [(3.0 if w == 2 else 2.0 if w == 3 else 1.5) * (1.0 if abs(w - previous) <= 1 else 0.3) for w in options]
-        width = rng.choices(options, weights)[0]
-        widths.append(width)
-        remaining -= width
-        previous = width
-    return widths
-
-
-def _link_layers(upper: list[str], lower: list[str], rng: random.Random) -> list[MapEdge]:
-    """두 층을 엇갈리지 않게 잇는다. 모든 노드가 한 개 이상의 간선을 가진다."""
-    i = j = 0
-    pairs = {(0, 0)}
-    while (i, j) != (len(upper) - 1, len(lower) - 1):
-        if i == len(upper) - 1:
-            j += 1
-        elif j == len(lower) - 1:
-            i += 1
-        else:
-            move = rng.choices([(1, 0), (0, 1), (1, 1)], [1.0, 1.0, 1.4])[0]
-            i, j = i + move[0], j + move[1]
-        pairs.add((i, j))
-    return [MapEdge(source=upper[a], target=lower[b]) for a, b in sorted(pairs)]
-
-
-# --------------------------------------------------------------------- 구성
-def _build_area(area_id: str, plan: _AreaPlan, config: GameConfig, rng: random.Random):
-    source = plan.source
-    counts = _enemy_counts(plan.battle_nodes, len(plan.pool), config, rng)
-    # 영역 입구는 노드 하나로 두어, 영역끼리는 출발점으로만 이어지게 한다.
-    widths = [1] + (_layer_widths(plan.battle_nodes - 1, config.max_layer_width, rng) if plan.battle_nodes > 1 else [])
-
-    nodes: list[MapNode] = []
-    layers: list[list[str]] = []
-    battle_index = 0
-    for width in widths:
-        layer: list[str] = []
-        for _ in range(width):
-            count = counts[battle_index]
-            battle_index += 1
-            node = MapNode(
-                id=f"{area_id}-{battle_index}",
-                kind=NodeKind.BATTLE,
-                area_id=area_id,
-                sequence=battle_index,
-                depth=len(layers) + 1,
-                monster_count=count,
-                enemy_kinds=[rng.choice(ENEMY_KINDS)[0] for _ in range(count)],
-            )
-            nodes.append(node)
-            layer.append(node.id)
-        layers.append(layer)
-    plan.layers = layers
-
-    edges: list[MapEdge] = []
-    for upper, lower in pairwise(layers):
-        edges.extend(_link_layers(upper, lower, rng))
-
-    # 문제 배정: 안쪽 노드부터 쪽번호 순으로
-    used: set[str] = set()
-    cursor = 0
-    questions = {q.id: q for q in plan.pool}
-    for node in nodes:
-        picked = plan.pool[cursor : cursor + node.monster_count]
-        cursor += node.monster_count
-        node.question_ids = [q.id for q in picked]
-        used.update(node.question_ids)
-        pages = [q.source_page for q in picked]
-        node.pages = (min(pages), max(pages))
-        concepts: list[str] = []
-        for qid in node.question_ids:
-            concept = questions[qid].concept
-            if concept and concept not in concepts:
-                concepts.append(concept)
-        node.concepts = concepts[:3]
-        page_label = f"{node.pages[0]}쪽" if node.pages[0] == node.pages[1] else f"{node.pages[0]}–{node.pages[1]}쪽"
-        node.title = concepts[0] if concepts else f"{page_label} 도전"
-        node.description = f"{source.title} {page_label} 내용을 확인하는 전투예요."
-    return nodes, edges, used
-
-
-# --------------------------------------------------------------------- 배치
-def _area_angles(count: int) -> list[float]:
-    """화면 좌표(오른쪽 x+, 아래쪽 y+) 기준 각 영역의 방향(라디안)."""
-    if count == 1:
-        base = 0.0
-    elif count == 2:
-        base = math.pi
-    else:
-        base = math.radians(270 - 180 / count)
-    return [(base + 2 * math.pi * i / count) % (2 * math.pi) for i in range(count)]
-
-
-def _layout(game_map: GameMap, plans: list[_AreaPlan], config: GameConfig) -> None:
-    step, gap, first = 125.0, 150.0, 160.0
-    sector = 2 * math.pi / len(plans)
-    half = min(sector / 2, 1.2) * 0.8
-    relative: dict[str, tuple[float, float]] = {"start": (0.0, 0.0)}
-    lateral_extent: dict[str, float] = {}
-    for area, plan in zip(game_map.areas, plans, strict=True):
-        ux, uy = math.cos(area.angle), math.sin(area.angle)
-        vx, vy = -uy, ux
-        widest = 0.0
-        for depth, layer in enumerate(plan.layers):
-            along = first + depth * step
-            limit = along * math.tan(half) if len(plans) > 1 else float("inf")
-            for j, node_id in enumerate(layer):
-                lateral = (j - (len(layer) - 1) / 2) * gap
-                lateral = max(-limit, min(limit, lateral))
-                widest = max(widest, abs(lateral))
-                relative[node_id] = (along * ux + lateral * vx, along * uy + lateral * vy)
-        lateral_extent[area.id] = widest
-
-    margin = 110.0
-    max_x = max(abs(x) for x, _ in relative.values()) or 1.0
-    max_y = max(abs(y) for _, y in relative.values()) or 1.0
-    scale = min(1.0, (config.world_width / 2 - margin) / max_x, (config.world_height / 2 - margin) / max_y)
-    cx, cy = config.world_width / 2, config.world_height / 2
-    for node in game_map.nodes:
-        rx, ry = relative[node.id]
-        node.x = round(cx + rx * scale, 1)
-        node.y = round(cy + ry * scale, 1)
-
-    for area in game_map.areas:
-        members = [game_map.node(i) for i in area.node_ids]
-        xs, ys = [n.x for n in members], [n.y for n in members]
-        pad = 80.0
-        area.bounds = (min(xs) - pad, min(ys) - pad, max(xs) - min(xs) + 2 * pad, max(ys) - min(ys) + 2 * pad)
-        ux, uy = math.cos(area.angle), math.sin(area.angle)
-        offset = (lateral_extent[area.id] + 110) * scale
-        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-        area.label = (round(mx - uy * offset, 1), round(my + ux * offset, 1))
-        area.dx = round(ux)
-        area.dy = round(uy)
-
-
 # --------------------------------------------------------------------- 검증
 def validate_map(game_map: GameMap) -> list[str]:
-    """지도 구조 규칙을 확인하고 위반 목록을 돌려준다 (빈 목록이면 정상)."""
+    """타원형 평면 연결망 지도 구조 규칙을 확인하고 위반 목록을 돌려준다 (빈 목록이면 정상)."""
     problems: list[str] = []
     starts = [n for n in game_map.nodes if n.kind == NodeKind.START]
     if len(starts) != 1:
@@ -362,41 +390,60 @@ def validate_map(game_map: GameMap) -> list[str]:
     ids = {n.id for n in game_map.nodes}
     if len(ids) != len(game_map.nodes):
         problems.append("노드 ID가 중복됩니다.")
+
+    seen_undirected: set[tuple[str, str]] = set()
     for e in game_map.edges:
         if e.source not in ids or e.target not in ids:
             problems.append(f"없는 노드를 잇는 간선: {e.source}→{e.target}")
         elif e.source == e.target:
             problems.append(f"자기 자신으로 가는 간선: {e.source}")
+        else:
+            pair = (min(e.source, e.target), max(e.source, e.target))
+            if pair in seen_undirected:
+                problems.append(f"중복된 간선: {e.source}↔{e.target}")
+            seen_undirected.add(pair)
     if problems:
         return problems
 
-    # 도달 가능성 (고립 노드 없음)
+    # 무향 도달 가능성 (고립 노드 없음)
     seen = {start}
-    frontier = [start]
-    while frontier:
-        nxt = []
-        for node_id in frontier:
-            for child in game_map.children(node_id):
-                if child not in seen:
-                    seen.add(child)
-                    nxt.append(child)
-        frontier = nxt
+    queue: deque[str] = deque([start])
+    while queue:
+        node_id = queue.popleft()
+        for neighbor in game_map.neighbors(node_id):
+            if neighbor not in seen:
+                seen.add(neighbor)
+                queue.append(neighbor)
     unreachable = ids - seen
     if unreachable:
         problems.append(f"출발점에서 도달할 수 없는 노드: {sorted(unreachable)}")
     if game_map.parents(start):
         problems.append("출발점으로 들어오는 간선이 있습니다.")
 
+    # 평면성(간선 교차 0) 검사
+    edge_list = game_map.edges
+    for i in range(len(edge_list)):
+        e1 = edge_list[i]
+        n1a, n1b = game_map.node(e1.source), game_map.node(e1.target)
+        for j in range(i + 1, len(edge_list)):
+            e2 = edge_list[j]
+            if len({e1.source, e1.target, e2.source, e2.target}) < 4:
+                continue
+            n2a, n2b = game_map.node(e2.source), game_map.node(e2.target)
+            if _segments_intersect((n1a.x, n1a.y), (n1b.x, n1b.y), (n2a.x, n2a.y), (n2b.x, n2b.y)):
+                problems.append(f"간선이 서로 교차합니다: {e1.source}-{e1.target} × {e2.source}-{e2.target}")
+                break
+
     used_questions: set[str] = set()
     lo, hi = game_map.config.min_enemies_per_node, game_map.config.max_enemies_per_node
     for node in game_map.nodes:
         for child_id in game_map.children(node.id):
             child = game_map.node(child_id)
-            if child.depth <= node.depth:
-                problems.append(f"간선이 바깥쪽으로 향하지 않습니다: {node.id}→{child_id}")
-            if node.kind != NodeKind.START and child.area_id != node.area_id:
-                problems.append(f"서로 다른 자료 영역이 중앙 밖에서 이어졌습니다: {node.id}→{child_id}")
+            if child.depth < node.depth:
+                problems.append(f"간선 방향이 depth 역행입니다: {node.id}→{child_id}")
         if node.kind == NodeKind.BATTLE:
+            if not any(game_map.node(p).depth == node.depth - 1 for p in game_map.parents(node.id)):
+                problems.append(f"{node.id}: 출발점 방향 선행 노드가 없습니다.")
             if not lo <= node.monster_count <= hi:
                 problems.append(f"{node.id}: 몬스터 수 {node.monster_count} (허용 {lo}~{hi})")
             if len(node.question_ids) != node.monster_count:
@@ -410,9 +457,6 @@ def validate_map(game_map: GameMap) -> list[str]:
             if len(node.enemy_kinds) != node.monster_count:
                 problems.append(f"{node.id}: 몬스터 종류 수 불일치")
     for area in game_map.areas:
-        entrances = [c for c in game_map.children(start) if game_map.node(c).area_id == area.id]
-        if len(entrances) != 1:
-            problems.append(f"{area.id}: 입구가 {len(entrances)}개입니다.")
         overlap = set(area.spare_question_ids) & used_questions
         if overlap:
             problems.append(f"{area.id}: 배치된 문제가 여분 목록에도 있습니다: {sorted(overlap)[:3]}")

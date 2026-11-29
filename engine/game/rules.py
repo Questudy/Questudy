@@ -146,7 +146,7 @@ def reachable_nodes(game_map: GameMap, state: PlayState) -> list[str]:
             if neighbor in completed:
                 result.add(neighbor)
                 queue.append(neighbor)
-            elif any(p in completed for p in game_map.parents(neighbor)):
+            elif any(nb in completed for nb in game_map.neighbors(neighbor)):
                 result.add(neighbor)
     order = {n.id: i for i, n in enumerate(game_map.nodes)}
     return sorted(result, key=order.__getitem__)
@@ -250,7 +250,7 @@ class _Turn:
             self.emit("moved", nodeId=node.id)
 
     def reveal_children(self, node_id: str) -> None:
-        new = [c for c in self.map.children(node_id) if c not in self.state.discovered]
+        new = [c for c in self.map.neighbors(node_id) if c not in self.state.discovered]
         self.state.discovered.extend(new)
         if new:
             self.emit("nodes_revealed", nodeIds=new)

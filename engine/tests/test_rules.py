@@ -75,10 +75,11 @@ def clear(game_map, state, node_id=None):
 
 def test_initial_state(small_map, fresh):
     config = small_map.config
+    expected_visible = ["start", *small_map.children("start")]
     assert fresh.hp == fresh.max_hp == config.max_hp
     assert fresh.inventory == {ItemKind.RECOVERY: 1, ItemKind.PASS: 1}
-    assert fresh.discovered == ["start", "a1-1"]
-    assert reachable_nodes(small_map, fresh) == ["start", "a1-1"]
+    assert fresh.discovered == expected_visible
+    assert reachable_nodes(small_map, fresh) == expected_visible
     assert progress(small_map, fresh)["completed"] == 0
     assert all(n.kind != "gate" for n in small_map.nodes)  # 지도 안에서 난이도를 고르지 않는다
 

@@ -57,8 +57,15 @@ def test_snapshot_matches_frontend_mock_contract_and_hides_undiscovered(small_ma
     assert all(MOCK_AREA_KEYS <= a.keys() for a in snap["areas"])
     assert snap["difficulty"] == {"level": 4, "max": 10}
     assert set(snap["inventory"]) == {"recovery", "pass"}
-    assert [n["id"] for n in snap["nodes"]] == ["start", "a1-1"]
-    assert snap["edges"] == [{"from": "start", "to": "a1-1"}]
+    expected_visible = ["start", *small_map.children("start")]
+    expected_set = set(expected_visible)
+    assert [n["id"] for n in snap["nodes"]] == expected_visible
+    assert snap["edges"] == [
+        {"from": e.source, "to": e.target}
+        for e in small_map.edges
+        if e.source in expected_set and e.target in expected_set
+    ]
+    assert len(snap["nodes"]) < len(small_map.nodes)  # 미발견 노드는 숨긴다
     assert snap["progress"]["total"] == len(small_map.battle_ids)  # 미발견 전투 노드도 분모
     start = snap["nodes"][0]
     assert (start["x"], start["y"]) == (snap["world"]["width"] / 2, snap["world"]["height"] / 2)
