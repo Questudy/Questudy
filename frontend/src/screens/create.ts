@@ -3,6 +3,7 @@
 //       03-11 실패 후 입력 복귀(입력값 유지), 03-12 자료가 짧아 문제가 모자람.
 // 고급 설정(03-8)은 기능 명세 F1 '초기 버전은 별도 고급 설정을 제공하지 않는다'에 따라 넣지 않았다.
 import { ApiError, api } from '../api.ts';
+import { forgetJob, pendingJob, rememberJob } from '../pending-job.ts';
 import type { Difficulty, Job, Material } from '../types.ts';
 import { DIFFICULTY_LABEL, asset, h, header, modal, primaryButton, textButton, toast, type ModalHandle } from '../ui.ts';
 
@@ -37,6 +38,11 @@ export function renderCreate(app: HTMLElement): () => void {
     ),
   );
   draw();
+  const waiting = pendingJob();
+  if (waiting) {
+    drawSteps(3);
+    api.job(waiting).then(follow).catch(() => { forgetJob(); drawSteps(step); });
+  }
   return () => { stopPolling = true; };
 
   function drawSteps(current: 1 | 2 | 3) {
@@ -174,30 +180,37 @@ export function renderCreate(app: HTMLElement): () => void {
       if (err.code === 'no_text') return failurePopup('PDF에서 글자를 찾지 못했어요', '문제로 만들 글자가 없어요. 글자를 선택할 수 있는 PDF를 올려 주세요. 스캔한 PDF는 아직 지원하지 않아요.', '다른 PDF 올리기', () => { uploaded = null; step = 1; draw(); }); // 03-9
       return failurePopup('지도를 만들지 못했어요', err.message, '다시 시도', generate);
     }
+    rememberJob(job.job_id);
+    await follow(job);
+  }
+
+  /** 생성 작업을 끝날 때까지 지켜본다. 화면을 떠났다 돌아와도 저장된 작업 ID로 다시 부른다. */
+  async function follow(job: Job) {
+    const retry = uploaded ? generate : () => { step = 1; draw(); };
     const progress = progressPopup();
-    while (!stopPolling) {
+    progress.update(job);
+    while (!stopPolling && job.status === 'running') {
       await new Promise((r) => setTimeout(r, 1200));
+      if (stopPolling) return;
       try {
         job = await api.job(job.job_id);
       } catch (e) {
         progress.handle.close();
+        forgetJob();
         drawSteps(2);
-        return failurePopup('지도를 만들지 못했어요', (e as ApiError).message, '다시 시도', generate);
+        return failurePopup('지도를 만들지 못했어요', (e as ApiError).message, '다시 시도', retry);
       }
       progress.update(job);
-      if (job.status === 'done') {
-        progress.handle.close();
-        return donePopup(job.map_id!);
-      }
-      if (job.status === 'failed') {
-        progress.handle.close();
-        drawSteps(2);
-        if (job.error?.code === 'insufficient_material') { // 03-12
-          return failurePopup('자료가 짧아 문제가 모자라요', `${job.error.message} 내용이 더 많은 PDF를 올려 주세요.`, 'PDF 바꾸기', () => { uploaded = null; step = 1; draw(); });
-        }
-        return failurePopup('지도를 만들지 못했어요', job.error?.message ?? '', '다시 시도', generate, job.error?.detail); // 03-10 → 03-11
-      }
     }
+    if (stopPolling) return;
+    progress.handle.close();
+    forgetJob();
+    if (job.status === 'done') return donePopup(job.map_id!, job.title);
+    drawSteps(2);
+    if (job.error?.code === 'insufficient_material') { // 03-12
+      return failurePopup('자료가 짧아 문제가 모자라요', `${job.error.message} 내용이 더 많은 PDF를 올려 주세요.`, 'PDF 바꾸기', () => { uploaded = null; step = 1; draw(); });
+    }
+    return failurePopup('지도를 만들지 못했어요', job.error?.message ?? '', uploaded ? '다시 시도' : 'PDF 다시 올리기', retry, job.error?.detail); // 03-10 → 03-11
   }
 
   function progressPopup(): { handle: ModalHandle; update(job: Job): void } {
@@ -213,7 +226,8 @@ export function renderCreate(app: HTMLElement): () => void {
       list.replaceChildren(...rows.map((r) => {
         const idx = order.indexOf(r.key);
         const state = at > idx ? 'done' : at === idx ? 'now' : 'next';
-        const extra = r.key === 'questions' && job.question_count ? ` · ${job.question_count}문제` : '';
+        const extra = r.key === 'questions' && job.question_count
+          ? (state === 'now' ? ` · ${job.questions_done ?? 0} / ${job.question_count}` : ` · ${job.question_count}문제`) : '';
         return h('li', { class: `stage ${state}` }, h('span', { class: 'dot', 'aria-hidden': 'true' }), `${r.label}${extra}`);
       }));
     };
@@ -223,17 +237,18 @@ export function renderCreate(app: HTMLElement): () => void {
       h('h2', { class: 'modal-title' }, '지도를 그리고 있어요'),
       h('p', { class: 'muted' }, '완성되면 바로 탐험을 시작할 수 있어요. 자료 분량에 따라 몇 분 걸릴 수 있어요.'),
       list,
-      h('p', { class: 'small muted' }, '이 창을 닫지 말고 기다려 주세요.'),
+      h('p', { class: 'small muted' }, '다른 화면으로 가도 서버에서 계속 만들어요. 지도 만들기로 돌아오면 이어서 보여 줘요.'),
+      textButton('기다리는 동안 내 지도 보기', () => { location.hash = '#/maps'; }),
     ), { dismissible: false, label: '지도를 그리고 있어요' });
     return { handle, update };
   }
 
-  function donePopup(mapId: string) {
+  function donePopup(mapId: string, name = title.trim()) {
     const go = () => { location.hash = `#/play/${encodeURIComponent(mapId)}`; };
     modal(h('div', { class: 'modal-body center' },
       h('span', { class: 'stage-clear' }, 'MAP READY'),
       h('h2', { class: 'modal-title' }, '지도가 완성됐어요!'),
-      h('p', { class: 'muted' }, `‘${title.trim()}’ · 난이도 ${DIFFICULTY_LABEL[difficulty]}`),
+      h('p', { class: 'muted' }, `‘${name}’ 지도가 내 지도에 저장됐어요.`),
       primaryButton('탐험 시작 →', go, { autofocus: true }),
       textButton('내 지도로', () => { location.hash = '#/maps'; }),
     ), { dismissible: false, label: '지도가 완성됐어요' });

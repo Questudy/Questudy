@@ -353,3 +353,35 @@ button.item-count:disabled { cursor: default; }
 }
 .fail-detail { align-self: stretch; text-align: left; font-size: 13px; color: var(--qs-muted); }
 .fail-detail code { display: block; margin-top: 6px; padding: 8px 10px; background: var(--qs-field); border-radius: 6px; white-space: pre-wrap; word-break: break-all; }
+
+/* 내 지도: 만들고 있는 지도 알림 */
+.making { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; padding: 12px 18px; background: var(--qs-subtle); border-radius: 10px; text-decoration: none; font-weight: 700; }
+.making strong { margin-left: auto; color: var(--qs-primary); }
+.making .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--qs-secondary); animation: pulse 1s infinite alternate; }
+.making.done .dot { background: var(--qs-primary); animation: none; }
+.making.failed .dot { background: var(--qs-red); animation: none; }
+
+/* 복기 */
+.review-art { display: grid; place-items: center; padding: 60px 0 36px; position: relative; }
+.review-art .sprite { filter: drop-shadow(0 8px 8px rgba(0, 0, 0, 0.2)); }
+.btn-ghost.small { height: 40px; padding: 0 16px; font-size: 14px; }
+
+/* 설정 (08-1) */
+.settings-card { display: flex; flex-direction: column; gap: 4px; }
+.setting-group { font-size: 15px; font-weight: 700; color: var(--qs-muted); margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--qs-line); }
+.setting-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.settings-rows { display: flex; flex-direction: column; }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 0; }
+.setting-row strong { font-size: 16px; }
+.switch { width: 52px; height: 30px; border: 0; border-radius: 15px; background: #dfe3d6; position: relative; flex: none; transition: background 0.15s; }
+.switch .knob { position: absolute; top: 4px; left: 4px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: left 0.15s; }
+.switch.on { background: var(--qs-primary); }
+.switch.on .knob { left: 26px; }
+.pill.small { padding: 8px 18px; font-size: 14px; }
+.field.select { width: auto; min-width: 200px; padding: 10px 14px; font-size: 15px; }
+/* 화면 설정 */
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after { animation: none !important; transition: none !important; }
+.large-text .question { font-size: 30px; }
+.large-text .option { font-size: 19px; padding: 14px 16px; }
+.large-text .explain p { font-size: 17px; }
+.settings-page .paper-stack { margin-top: 40px; }

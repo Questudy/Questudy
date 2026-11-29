@@ -57,12 +57,12 @@ export function icon(name: IconName, size = 48, extra = ''): HTMLElement {
 }
 
 /** Figma '컴포넌트 / 헤더'. 메뉴는 내 지도 · 지도 만들기. */
-export function header(active: 'maps' | 'create' | null): HTMLElement {
+export function header(active: 'maps' | 'create' | 'settings' | null): HTMLElement {
   const link = (href: string, label: string, key: string) =>
     h('a', { href, class: `nav-link${active === key ? ' active' : ''}` }, label, h('span', { class: 'nav-tape' }));
   return h('header', { class: 'site-header' },
     h('a', { href: '#/', class: 'logo', 'aria-label': 'Questudy 메인' }, h('img', { src: asset('logo.svg'), alt: 'Questudy', width: 174, height: 40 })),
-    h('nav', { class: 'nav' }, link('#/maps', '내 지도', 'maps'), link('#/create', '지도 만들기', 'create')),
+    h('nav', { class: 'nav' }, link('#/maps', '내 지도', 'maps'), link('#/create', '지도 만들기', 'create'), link('#/settings', '설정', 'settings')),
   );
 }
 

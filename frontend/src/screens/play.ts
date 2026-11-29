@@ -1,7 +1,7 @@
 // Figma 04 탐험·전투, 05 탐험 완료.
 // 화면은 백엔드 snapshot과 이벤트를 표시만 한다. 정답 여부·피해·입장 가능 여부·진행도는 엔진이 판정한다.
 import { ApiError, api } from '../api.ts';
-import type { BattleView, GameEvent, MapNode, Result, Reveal, Snapshot } from '../types.ts';
+import type { BattleView, GameEvent, MapNode, Result, Reveal, ReviewView, Snapshot } from '../types.ts';
 import {
   DIFFICULTY_LABEL, asset, confirmModal, h, hearts, icon, modal, monster, primaryButton, progressBar,
   textButton, toast, yellowButton, type ModalHandle,
@@ -35,6 +35,9 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
   let miniResize: ResizeObserver | undefined;
   let disposed = false;
   let popup: ModalHandle | null = null;
+  /** 복기에서 맞힌 문제의 해설. 마지막 문제면 snapshot.review가 이미 비어 있다. */
+  let reviewFeedback: { question: ReviewView['current']; reveal: Reveal; firstTry: boolean; index: number; total: number; last: boolean } | null = null;
+  let reviewDone: { total: number; firstTry: number } | null = null;
 
   const top = h('header', { class: 'play-top' });
   const stage = h('div', { class: 'play-stage' });
@@ -90,6 +93,18 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       if (ev.type === 'map_ended') pendingEnd = true;
       if (ev.type === 'battle_started') { choice = null; feedback = null; }
       if (ev.type === 'item_used' && ev.item === 'recovery') toast(`회복 물약을 썼어요. HP +${ev.healed}`);
+      if (ev.type === 'review_answer') {
+        choice = null;
+        if (ev.correct === false) wrongNotice = true;
+        else if (before.review) {
+          reviewFeedback = {
+            question: before.review.current, reveal: ev.reveal as Reveal, firstTry: Boolean(ev.firstTry),
+            index: before.review.index, total: before.review.total, last: !snap?.review,
+          };
+        }
+      }
+      if (ev.type === 'review_completed') reviewDone = { total: Number(ev.total), firstTry: Number(ev.firstTry) };
+      if (ev.type === 'review_started' || ev.type === 'review_ended') { choice = null; reviewFeedback = null; }
     }
   }
 
@@ -108,7 +123,9 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
     miniResize?.disconnect();
     drawTop(snap);
     const inBattle = snap.session.phase === 'battle' || feedback !== null;
-    if (inBattle) {
+    if (snap.session.phase === 'review' || reviewFeedback) {
+      stage.replaceChildren(reviewView(snap));
+    } else if (inBattle) {
       stage.replaceChildren(battleView(snap));
     } else {
       stage.replaceChildren(mapView(snap));
@@ -118,7 +135,8 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
   }
 
   function drawTop(s: Snapshot) {
-    const phase = s.session.phase === 'battle' || feedback ? '전투 중' : s.session.status === 'ended' ? '탐험 종료' : '탐험 중';
+    const phase = s.session.phase === 'review' || reviewFeedback ? '복기 중'
+      : s.session.phase === 'battle' || feedback ? '전투 중' : s.session.status === 'ended' ? '탐험 종료' : '탐험 중';
     const canHeal = s.inventory.recovery > 0 && s.player.hp < s.player.maxHp && s.session.status === 'active' && s.session.phase !== 'reward';
     top.replaceChildren(
       h('a', { class: 'back', href: '#/maps', title: '진행 상태는 행동마다 저장돼요' }, '← 나가기'),
@@ -323,6 +341,12 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       action = primaryButton('전투 시작 →', async () => { selected = null; await act({ type: 'move', node_id: n.id }); });
       note = '몬스터를 모두 물리치거나 HP가 0이 될 때까지 싸워요.';
     } else note = '먼저 연결된 앞 노드를 클리어해 주세요.';
+    // 클리어한 노드: 복기(다시 풀기, HP·보상 영향 없음)와 오답 노트. 종료한 지도에서도 쓸 수 있다.
+    const study = n.cleared ? h('div', { class: 'row gap' },
+      n.reviewable ? yellowButton('다시 풀기 (복기)', () => { selected = null; act({ type: 'start_review', node_id: n.id }); }, { disabled: busy }) : '',
+      h('button', { type: 'button', class: 'btn-ghost small', onclick: () => wrongNotePopup(n.id, n.title) },
+        `오답 노트${n.wrongNoteCount ? ` ${n.wrongNoteCount}` : ''}`),
+    ) : '';
     return h('aside', { class: 'node-panel', 'aria-label': `${n.title} 정보` }, close,
       h('div', { class: 'row gap' }, h('span', { class: 'tag yellow' }, '전투 노드'), h('span', { class: 'tag' }, `${DIFFICULTY_LABEL[s.meta.difficulty]} 난이도`),
         n.failures ? h('span', { class: 'tag red' }, `실패 ${n.failures}회`) : ''),
@@ -338,8 +362,110 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
         h('dt', null, '내 HP'), h('dd', null, `${s.player.hp} / ${s.player.maxHp} · 지도 전체에서 이어져요`),
       ),
       action,
+      study,
       h('p', { class: 'small muted' }, note),
     );
+  }
+
+  // ------------------------------------------------------------------ 복기 (기능 명세 6.3)
+  function reviewView(s: Snapshot): HTMLElement {
+    const review = s.review;
+    const f = reviewFeedback;
+    const index = f ? f.index : review?.index ?? 0;
+    const total = f ? f.total : review?.total ?? 0;
+    let card: HTMLElement;
+    if (f) {
+      const next = () => {
+        reviewFeedback = null;
+        wrongNotice = false;
+        if (f.last && reviewDone) reviewDonePopup();
+        draw();
+      };
+      card = h('section', { class: 'question-card reveal', 'aria-live': 'polite' },
+        h('div', { class: 'row gap' }, h('span', { class: 'tag yellow' }, `복기 ${index + 1} / ${total}`),
+          h('span', { class: 'tag green' }, f.firstTry ? '한 번에 정답' : '정답')),
+        h('h2', { class: 'question accent' }, `정답! ${f.question.options[f.reveal.answerIndex]}`),
+        h('p', null, f.question.question),
+        h('div', { class: 'explain' }, h('strong', null, '해설'), h('p', null, f.reveal.explanation),
+          h('p', { class: 'small' }, h('span', { class: 'page-chip' }, sourceLabel(s, f.reveal.sourcePage)), ` “${f.reveal.sourceExcerpt}”`)),
+        h('div', { class: 'card-foot' },
+          h('p', { class: 'small muted' }, '복기는 연습이라 HP·아이템·결과 기록이 바뀌지 않아요.'),
+          primaryButton(f.last ? '복기 마치기 →' : '다음 문제 →', next, { autofocus: true }),
+        ),
+      );
+    } else if (review) {
+      const tried = new Set(review.current.triedChoices);
+      const options = h('div', { class: 'options', role: 'radiogroup', 'aria-label': '보기' }, ...review.current.options.map((text, i) => h('button', {
+        type: 'button', role: 'radio', 'aria-checked': String(choice === i),
+        class: `option${choice === i ? ' chosen' : ''}${tried.has(i) ? ' tried' : ''}`,
+        disabled: tried.has(i) || busy,
+        onclick: () => { choice = i; draw(); },
+      }, h('span', { class: 'opt-no' }, tried.has(i) ? '✕' : String(i + 1)), h('span', null, text))));
+      card = h('section', { class: 'question-card', 'aria-live': 'polite' },
+        h('div', { class: 'row between' },
+          h('div', { class: 'row gap' }, h('span', { class: 'tag yellow' }, `복기 ${review.index + 1} / ${review.total}`), h('span', { class: 'tag' }, '객관식')),
+          h('button', { type: 'button', class: 'link small', onclick: () => act({ type: 'end_review' }) }, '복기 그만하기'),
+        ),
+        wrongNotice ? h('p', { class: 'wrong-banner', role: 'alert' }, '오답이에요. 다른 보기를 골라 보세요. 복기에서는 HP가 줄지 않아요.') : '',
+        h('h2', { class: 'question' }, review.current.question),
+        options,
+        h('div', { class: 'card-foot' },
+          h('p', { class: 'small muted' }, '클리어한 노드의 문제를 처음부터 다시 풀어요. 틀린 보기는 오답 노트에 남아요.'),
+          primaryButton('정답 제출', () => { if (choice !== null) act({ type: 'answer', choice_index: choice }); }, { disabled: choice === null || busy, class: 'small' }),
+        ),
+      );
+    } else {
+      card = h('section', { class: 'question-card' });
+    }
+    return h('div', { class: 'battle-screen review' },
+      h('div', { class: 'battle-bg', 'aria-hidden': 'true' }),
+      h('p', { class: 'battle-status' }, h('strong', null, `복기 ${Math.min(index + 1, total)} / ${total}`), ' · 연습 모드'),
+      h('div', { class: 'review-art', 'aria-hidden': 'true' }, icon('book', 96)),
+      h('div', { class: 'question-wrap' }, h('div', { class: 'paper-under', 'aria-hidden': 'true' }), card),
+    );
+  }
+
+  function reviewDonePopup() {
+    const done = reviewDone!;
+    reviewDone = null;
+    const handle = modal(h('div', { class: 'modal-body center' },
+      icon('star', 56),
+      h('h2', { class: 'modal-title' }, '복기를 마쳤어요'),
+      h('p', { class: 'muted' }, `${done.total}문제 중 ${done.firstTry}문제를 한 번에 맞혔어요.`),
+      h('p', { class: 'small muted' }, '복기에서 틀린 보기는 오답 노트에 남아요.'),
+      primaryButton('지도로 돌아가기', () => handle.close(), { autofocus: true }),
+    ), { label: '복기 완료' });
+  }
+
+  async function wrongNotePopup(nodeId: string, title: string) {
+    let note;
+    try {
+      note = await api.wrongNote(mapId, nodeId);
+    } catch (e) {
+      toast((e as ApiError).message, 'error');
+      return;
+    }
+    const entries = note.nodes.flatMap((n) => n.entries);
+    const outcomeLabel = { first_try_correct: '한 번에 정답', retry_correct: '다시 풀어 정답', passed: 'PASS', excluded: '오류 제외', unresolved: '미해결' } as const;
+    const list = h('ol', { class: 'again-list' }, ...entries.map((q, i) => {
+      const wrong = [...new Set([...q.wrongChoices, ...q.reviewWrongChoices])].map((c) => q.options[c]);
+      return h('li', null,
+        h('div', { class: 'again-row' }, h('span', { class: 'accent bold' }, String(i + 1)), h('span', { class: 'grow' }, q.question),
+          h('span', { class: 'tag' }, outcomeLabel[q.outcome])),
+        h('div', { class: 'again-detail' },
+          wrong.length ? h('p', { class: 'small' }, h('strong', null, '고른 오답 '), wrong.join(', ')) : '',
+          h('p', null, h('strong', null, '정답 '), q.options[q.reveal.answerIndex]),
+          h('p', { class: 'small' }, q.reveal.explanation),
+          h('p', { class: 'small muted' }, `${snap ? sourceLabel(snap, q.reveal.sourcePage) : `${q.reveal.sourcePage}쪽`} · “${q.reveal.sourceExcerpt}”`),
+        ),
+      );
+    }));
+    modal(h('div', { class: 'modal-body center result' },
+      icon('book', 56),
+      h('h2', { class: 'modal-title' }, `오답 노트 · ${title}`),
+      h('p', { class: 'muted small' }, '전투에서 틀렸거나 PASS한 문제, 복기에서 틀린 문제를 모았어요.'),
+      h('div', { class: 'again' }, entries.length ? list : h('p', { class: 'small muted' }, '이 노드에는 틀린 문제가 없어요.')),
+    ), { wide: true, label: '오답 노트' });
   }
 
   // 미발견 영역을 덮는 구름. 발견한 노드에서 멀리 떨어진 격자점마다 구름을 둔다.
@@ -580,9 +706,9 @@ export function renderPlay(app: HTMLElement, mapId: string): () => void {
       h('div', { class: 'stat-row' },
         h('div', { class: 'stat yellow' }, icon('trophy', 40), h('div', null, h('strong', null, `${Math.round(result.progress.percent)}%`), h('span', null, '진행도'))),
         h('div', { class: 'stat green' }, icon('puzzle', 40), h('div', null, h('strong', null, `${o.first_try_correct} / ${solved}`), h('span', null, '첫 시도 정답'))),
-        h('div', { class: 'stat purple' }, icon('flag', 40), h('div', null, h('strong', null, `${result.nodeFailures}회`), h('span', null, '노드 실패'))),
+        h('div', { class: 'stat purple' }, icon('compass', 40), h('div', null, h('strong', null, duration(result.meta.playSeconds ?? 0)), h('span', null, '소요 시간'))),
       ),
-      h('p', { class: 'small muted' }, `재시도 후 정답 ${o.retry_correct} · PASS ${o.passed} · 오류 제외 ${o.excluded} · 미해결 ${o.unresolved}`),
+      h('p', { class: 'small muted' }, `재시도 후 정답 ${o.retry_correct} · PASS ${o.passed} · 오류 제외 ${o.excluded} · 미해결 ${o.unresolved} · 노드 실패 ${result.nodeFailures}회`),
       h('div', { class: 'again' },
         h('h3', null, '다시 볼 문제 ', h('span', { class: 'accent' }, `${again.length}개`)),
         again.length ? list : h('p', { class: 'small muted' }, '틀리거나 건너뛴 문제가 없어요.'),
@@ -605,4 +731,12 @@ function segDist(px: number, py: number, a: MapNode, b: MapNode): number {
 function sourceLabel(s: Snapshot | Result, page: number): string {
   const file = s.meta.files?.find(f => page >= f.first_page && page < f.first_page + f.page_count);
   return file ? `${file.file_name} · ${page - file.first_page + 1}쪽` : `${s.meta.fileName || '자료'} · ${page}쪽`;
+}
+
+/** 플레이 시간 표시: 59초 → '1분 미만', 125초 → '2분', 3720초 → '1시간 2분'. */
+export function duration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return '1분 미만';
+  if (minutes < 60) return `${minutes}분`;
+  return `${Math.floor(minutes / 60)}시간${minutes % 60 ? ` ${minutes % 60}분` : ''}`;
 }

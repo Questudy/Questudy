@@ -1,4 +1,4 @@
-import type { ActionResponse, Difficulty, Job, MapSummary, Material, Result, Snapshot } from './types.ts';
+import type { ActionResponse, Difficulty, Job, MapSummary, Material, Result, Snapshot, WrongNote } from './types.ts';
 
 /** 백엔드 오류. code는 백엔드가 정한 값, message는 화면에 그대로 보여 줄 한국어 문장. */
 export class ApiError extends Error {
@@ -41,6 +41,8 @@ export const api = {
   act: (id: string, action: Record<string, unknown>) =>
     request<ActionResponse>(`/api/maps/${encodeURIComponent(id)}/actions`, json('POST', action)),
   result: (id: string) => request<Result>(`/api/maps/${encodeURIComponent(id)}/result`),
+  wrongNote: (id: string, nodeId?: string) =>
+    request<WrongNote>(`/api/maps/${encodeURIComponent(id)}/wrong-note${nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ''}`),
   updateMap: (id: string, patch: { title?: string; favorite?: boolean }) =>
     request<MapSummary>(`/api/maps/${encodeURIComponent(id)}`, json('PATCH', patch)),
   deleteMap: (id: string) => request<void>(`/api/maps/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -57,6 +59,8 @@ export const api = {
   createSample: (body: { title: string; difficulty: Difficulty }) =>
     request<{ mapId: string }>('/api/maps/sample', json('POST', body)),
 
-  authStatus: () => request<{ authenticated: boolean }>('/api/auth/status'),
+  authStatus: () => request<{ authenticated: boolean; models?: string[]; model?: string }>('/api/auth/status'),
+  chooseModel: (model: string) => request<{ model: string }>('/api/auth/model', json('PUT', { model })),
+  logout: () => request<{ authenticated: boolean }>('/api/auth/logout', { method: 'POST' }),
   login: () => request<{ authenticated: boolean }>('/api/auth/login', { method: 'POST' }),
 };

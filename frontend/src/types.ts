@@ -21,6 +21,7 @@ export interface MapSummary {
   player: { hp: number; maxHp: number };
   createdAt: number;
   updatedAt: number;
+  playSeconds?: number;
 }
 
 export interface Reveal {
@@ -45,6 +46,8 @@ export interface MapNode {
   pages: [number, number] | null;
   status: NodeStatus;
   cleared: boolean;
+  reviewable?: boolean;
+  wrongNoteCount?: number;
 }
 
 export interface MapArea {
@@ -85,6 +88,26 @@ export interface BattleView {
   enemies: EnemyView[];
 }
 
+export interface ReviewView {
+  nodeId: string;
+  index: number;
+  total: number;
+  current: { id: string; question: string; options: string[]; triedChoices: number[] };
+  solved: { id: string; question: string; options: string[]; reveal: Reveal }[];
+}
+
+export interface WrongNote {
+  total: number;
+  nodes: {
+    nodeId: string;
+    title: string;
+    entries: {
+      questionId: string; question: string; options: string[]; outcome: Outcome;
+      wrongChoices: number[]; reviewWrongChoices: number[]; reviewCount: number; reveal: Reveal;
+    }[];
+  }[];
+}
+
 export interface RewardView {
   nodeId: string;
   options: { index: number; item: 'recovery' | 'pass'; quantity: number }[];
@@ -111,6 +134,7 @@ export interface Snapshot {
   progress: { completed: number; total: number; percent: number };
   battle: BattleView | null;
   reward: RewardView | null;
+  review: ReviewView | null;
   rules: { recoveryAmount: number; wrongAnswerDamage: number; hpAfterFailure: number };
   meta: MapSummary;
 }
@@ -160,4 +184,6 @@ export interface Job {
   map_id: string | null;
   error: { code: string; message: string; stage?: string; detail?: string } | null;
   question_count: number | null;
+  questions_done?: number;
+  title?: string;
 }

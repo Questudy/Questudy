@@ -1,6 +1,7 @@
 // Figma 02 내 지도: 이어서 탐험 카드, 검색, 필터(전체·진행 중·보관함·즐겨찾기), 카드 목록,
 // 즐겨찾기 별, ••• 메뉴(이름 바꾸기·삭제), 빈 상태(02-3·02-4·02-5), 삭제 확인(02-6), 이름 누락(02-7).
 import { ApiError, api } from '../api.ts';
+import { pendingJob } from '../pending-job.ts';
 import type { MapSummary } from '../types.ts';
 import {
   DIFFICULTY_LABEL, type IconName, confirmModal, h, header, hearts, icon, modal, primaryButton,
@@ -17,6 +18,7 @@ export function renderMaps(app: HTMLElement): () => void {
   let query = '';
 
   const body = h('div', { class: 'maps-body' });
+  const making = h('div', { class: 'making-slot' });
   const count = h('p', { class: 'muted page-sub' }, '불러오는 중…');
   const search = h('input', {
     class: 'search-input', type: 'search', placeholder: '지도 이름으로 찾기', 'aria-label': '지도 이름으로 찾기',
@@ -33,9 +35,11 @@ export function renderMaps(app: HTMLElement): () => void {
           primaryButton('+ 새 지도', () => { location.hash = '#/create'; }, { class: 'small' }),
         ),
       ),
+      making,
       body,
     ),
   );
+  showMaking();
 
   const closeMenus = () => body.querySelectorAll<HTMLElement>('.card-menu').forEach((el) => { el.hidden = true; });
   document.addEventListener('click', closeMenus);
@@ -47,6 +51,18 @@ export function renderMaps(app: HTMLElement): () => void {
   load();
 
   return () => document.removeEventListener('click', closeMenus);
+
+  /** 만들고 있는 지도가 있으면 맨 위에 알린다. 지도 만들기 화면에서 이어서 볼 수 있다. */
+  function showMaking() {
+    const id = pendingJob();
+    if (!id) return;
+    api.job(id).then((job) => {
+      const progress = job.question_count ? ` · 문제 ${job.questions_done ?? 0} / ${job.question_count}` : '';
+      const text = job.status === 'running' ? `‘${job.title ?? '새 지도'}’ 지도를 만들고 있어요${progress}`
+        : job.status === 'done' ? `‘${job.title ?? '새 지도'}’ 지도가 완성됐어요` : `‘${job.title ?? '새 지도'}’ 지도를 만들지 못했어요`;
+      making.replaceChildren(h('a', { class: `making ${job.status}`, href: '#/create' }, h('span', { class: 'dot', 'aria-hidden': 'true' }), text, h('strong', null, '보기 →')));
+    }).catch(() => { /* 작업을 찾지 못하면 알리지 않는다 */ });
+  }
 
   function draw(): void {
     count.textContent = `지금까지 만든 학습 지도 ${maps.length}개`;
@@ -180,7 +196,7 @@ export function renderMaps(app: HTMLElement): () => void {
   async function remove(m: MapSummary) {
     const ok = await confirmModal({
       title: `‘${m.title}’ 지도를 삭제할까요?`,
-      body: '진행 기록과 만든 문제가 모두 지워지고 되돌릴 수 없어요.',
+      body: '진행 기록과 만든 문제가 모두 지워지고 되돌릴 수 없어요. 다른 지도에서 쓰지 않는 PDF도 함께 지워요.',
       confirm: '삭제', danger: true,
     });
     if (!ok) return;
