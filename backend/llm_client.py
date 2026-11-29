@@ -32,6 +32,21 @@ def get_models(access_token):
         if model.get("visibility") == "list"
     ]
 
+# 실패 이벤트에서 오류 코드·메시지만 꺼낸다 (생성된 본문은 꺼내지 않는다)
+def _event_error(event):
+    response = event.get("response") or {}
+    error = event.get("error") or response.get("error") or {}
+    if not isinstance(error, dict):
+        error = {"message": str(error)}
+    parts = [
+        error.get("code") or event.get("code"),
+        error.get("message") or event.get("message"),
+        (response.get("incomplete_details") or {}).get("reason"),
+    ]
+    text = " / ".join(str(p) for p in parts if p)
+    return (text or f"(이벤트 필드: {sorted(event)})")[:300]
+
+
 def call_llm(prompt, access_token, model):
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -59,8 +74,10 @@ def call_llm(prompt, access_token, model):
     ) as response:
 
         if response.status_code != 200:
+            # 응답 본문의 오류 코드·메시지를 함께 남긴다 (요청한 자료 내용은 포함하지 않는다)
+            body = response.read().decode("utf-8", "replace")[:300]
             raise RuntimeError(
-                f"LLM 호출 실패: HTTP {response.status_code}"
+                f"LLM 호출 실패: HTTP {response.status_code} {body}"
             )
 
         for line in response.iter_lines():
@@ -89,7 +106,9 @@ def call_llm(prompt, access_token, model):
                 "response.cancelled",
                 "error"
             ):
-                raise RuntimeError(f"LLM 생성 실패: {event_type}")
+                raise RuntimeError(
+                    f"LLM 생성 실패: {event_type} {_event_error(event)}"
+                )
 
     if not completed:
         raise RuntimeError("LLM 응답이 정상적으로 완료되지 않았습니다.")

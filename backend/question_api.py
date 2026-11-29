@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from backend import auth_store
 from backend.oauth_client import login, exchange_code
 from backend.llm_client import get_models, call_llm
 from backend.question_generator import generate_questions_from_material
@@ -13,9 +14,25 @@ from backend.question_generator import generate_questions_from_material
 
 router = APIRouter(prefix="/api")
 
-# 로컬 사용자 인증 세션
-session = {}
+# 로컬 사용자 인증 세션. 저장해 둔 로그인 정보가 있으면 서버를 켤 때 불러온다.
+session = auth_store.load()
 session_lock = Lock()
+
+
+# 토큰이 만료됐으면 리프레시 토큰으로 갱신한다. 쓸 수 있는 토큰이 있으면 True. session_lock 안에서 부른다.
+def ensure_session():
+    if not session.get("access_token"):
+        return False
+
+    if not auth_store.expired(session):
+        return True
+
+    if auth_store.refresh(session):
+        return True
+
+    session.clear()
+    auth_store.clear()
+    return False
 
 
 # 문제 생성 요청 데이터
@@ -34,9 +51,7 @@ def require_session():
             detail="ChatGPT 로그인이 필요합니다."
         )
 
-    if time.time() >= session["expires_at"]:
-        session.clear()
-
+    if not ensure_session():
         raise HTTPException(
             status_code=401,
             detail="인증이 만료되었습니다. 다시 로그인하세요."
@@ -73,9 +88,12 @@ def auth_login():
 
         session.update({
             "access_token": access_token,
+            "refresh_token": tokens.get("refresh_token"),
+            "client_id": auth["client_id"],
             "expires_at": time.time() + expires_in,
             "models": models
         })
+        auth_store.save(session)
 
         return {
             "authenticated": True,
@@ -85,6 +103,7 @@ def auth_login():
 
     except Exception:
         session.clear()
+        auth_store.clear()
 
         raise HTTPException(
             status_code=502,
@@ -99,12 +118,7 @@ def auth_login():
 @router.get("/auth/status", tags=["인증"])
 def auth_status():
     with session_lock:
-        authenticated = (
-            bool(session.get("access_token"))
-            and time.time() < session.get("expires_at", 0)
-        )
-
-        return {"authenticated": authenticated}
+        return {"authenticated": ensure_session()}
 
 
 # 사용 가능한 모델 목록 조회
@@ -124,6 +138,7 @@ def models():
 def auth_logout():
     with session_lock:
         session.clear()
+        auth_store.clear()
 
     return {"authenticated": False}
 
