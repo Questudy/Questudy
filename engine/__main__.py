@@ -34,7 +34,12 @@ from .game import (
 )
 from .game.mapgen import MapGenerationError, generate_map
 from .game.simulate import simulate, synthetic_source
-from .questions import QuestionDataError, load_question_sets, questions_to_jsonl
+from .questions import (
+    QuestionDataError,
+    load_question_sets,
+    parse_page_texts,
+    questions_to_jsonl,
+)
 from .samples import sample_question_set
 
 DEFAULT_ROOT = Path(".local") / "engine"
@@ -72,14 +77,24 @@ def _ask_difficulty() -> int | None:
 # ------------------------------------------------------------------ new
 def cmd_new(args) -> int:
     path = Path(args.questions)
-    page_texts = None
-    if args.pages:
-        raw = json.loads(Path(args.pages).read_text(encoding="utf-8"))
-        pages = raw.get("pages", raw) if isinstance(raw, dict) else {p["page_number"]: p["text"] for p in raw}
-        page_texts = {int(k): v for k, v in pages.items()}
+    page_count, page_texts = args.page_count, None
+    if page_count is not None and page_count < 1:
+        print("--page-count는 1 이상이어야 합니다.")
+        return 1
+    try:
+        question_bytes = path.read_bytes()
+        if args.pages:
+            file_pages, page_texts = parse_page_texts(Path(args.pages).read_bytes())
+            page_count = page_count or file_pages or max(page_texts)
+    except OSError as exc:
+        print(f"파일을 읽을 수 없습니다: {exc.filename} ({exc.strerror})")
+        return 1
+    except QuestionDataError as exc:
+        print(f"쪽 텍스트 파일을 쓸 수 없습니다: {exc.issues[0]}")
+        return 1
     try:
         sets = load_question_sets(
-            path.read_bytes(), title=args.title, file_name=path.name, page_count=args.page_count,
+            question_bytes, title=args.title, file_name=path.name, page_count=page_count,
             page_texts=page_texts, skip_invalid=args.skip_invalid,
         )
         difficulty = args.difficulty
@@ -383,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("questions", help="QS-5 형식 문제 파일 (.jsonl 또는 .json)")
     p.add_argument("--title", help="자료 제목 (파일에 없을 때)")
     p.add_argument("--page-count", type=int, help="자료 쪽수 (쪽번호 범위 검사)")
-    p.add_argument("--pages", help="쪽별 텍스트 JSON (QS-4 pages.json 또는 {쪽번호: 텍스트}) — 발췌 검사")
+    p.add_argument("--pages", help="쪽별 텍스트 JSON — QS-4 pages.json(.local/materials/<자료ID>/pages.json) 또는 {쪽번호: 텍스트}. 쪽번호·발췌 검사에 쓴다")
     p.add_argument("--skip-invalid", action="store_true", help="잘못된 문제만 빼고 진행")
     p.add_argument("--difficulty", type=int, help=f"지도 난이도 {MIN_DIFFICULTY}~{MAX_DIFFICULTY} (생략하면 물어봄)")
     p.add_argument("--out")

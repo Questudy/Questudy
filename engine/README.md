@@ -18,7 +18,8 @@
 
 ```sh
 uv run --locked python -m engine serve                              # 브라우저 확인 페이지 (dev-engine.bat과 같음)
-uv run --locked python -m engine new 문제.jsonl --difficulty 6      # AI 결과로 지도 만들기 (난이도 생략 시 물어봄, --pages·--page-count로 쪽 검사)
+uv run --locked python -m engine new 문제.jsonl --difficulty 6      # AI 결과로 지도 만들기 (난이도 생략 시 물어봄)
+uv run --locked python -m engine new 문제.jsonl --difficulty 6 --pages .local/materials/<자료ID>/pages.json   # QS-4 자료로 쪽번호·발췌 검사
 uv run --locked python -m engine demo                               # 샘플 AI 결과로 지도 만들기 (--difficulty, 기본 5)
 uv run --locked python -m engine play .local/engine/demo/map.json   # 터미널에서 규칙 확인 (복기 review, 오답 노트 note, 나가기·이어하기)
 uv run --locked python -m engine simulate --knowledge 0.3 0.5 0.7 0.9   # 밸런스 비교 (--set max_hp=8 등)
@@ -27,6 +28,8 @@ uv run --locked python -m pytest engine/tests                       # 엔진 테
 ```
 
 `pyproject.toml`의 `testpaths`가 `backend/tests`만 가리키므로 엔진 테스트는 경로를 지정해 실행한다.
+
+`--pages`는 QS-4가 저장한 `pages.json`(`pages`가 `{page_number, text}` 목록), `{"pages": {"1": "…"}}`, `{"1": "…"}` 모양을 받는다. QS-4 파일이면 쪽수도 함께 읽는다.
 
 ## AI 결과 JSON 형식 (AI 담당자용)
 
@@ -44,11 +47,12 @@ uv run --locked python -m pytest engine/tests                       # 엔진 테
 | `question`, `explanation`, `source_excerpt` | 빈 문자열 금지 |
 | `options` | 문자열 2개 이상. 화면은 4개 기준으로 만들었다 |
 | `answer_index` | 정답 보기 위치, 0부터 |
-| `source_page` | 근거 쪽번호, 1부터 |
-| `concept` (선택) | 핵심 개념 2~15자. 있으면 지도 노드 제목이 되고, 없으면 `3–4쪽 도전`처럼 표시된다. 넣으려면 빈 문자열이 아닌 값으로 넣는다 |
+| `source_page` | 근거 쪽번호, 1부터. 자료 쪽수를 모를 때도 1 이상인지는 검사한다 |
+| `concept` (선택) | 핵심 개념 2~15자. 있으면 지도 노드 제목이 되고, 없으면 `3–4쪽 도전`처럼 표시된다. 없으면 필드를 빼고, 넣으려면 빈 문자열이 아닌 문자열로 넣는다 (`null` 불가) |
 
 - **받는 모양:** JSONL 텍스트(한 줄에 문제 하나), JSON 배열, `{"document_id", "title", "file_name", "page_count", "difficulty_level", "questions": [...]}` 객체, 여러 자료면 `{"documents": [위 객체, ...]}`. `document_id`가 다른 문제는 자료별로 나뉘어 지도 영역이 따로 생긴다.
 - **지도 난이도 (팀 결정 2026-11-29):** 사용자가 지도를 만들 때 1~10 중에서 고른다. `generate_map(sets, difficulty=7)`로 넘긴다. AI가 사용자가 고른 난이도에 맞춰 문제를 만들었다면 객체에 `"difficulty_level": 7`을 넣어 함께 보내도 된다(직접 넘긴 값이 우선). 난이도가 없으면 `difficulty_required`로 지도를 만들지 않는다. 엔진은 이 값을 지도에 저장하고 화면·결과에 보여 주기만 한다. 문제 난이도를 실제로 조절하는 것은 AI 담당 몫이다.
+- **자료 정보 필드:** 감싼 객체의 `document_id`·`title`·`file_name`은 문자열, `page_count`는 1 이상의 정수, `difficulty_level`은 1~10 정수여야 한다. 넣지 않으면 기본값을 쓰지만, 넣었다면 형식이 맞아야 한다 (`null`도 거절). 자료 정보 오류는 `skip_invalid`여도 지도를 만들지 않는다.
 - **검사:** 문제마다 QS-5의 필수 필드·자료형·빈 값·난이도·정답 인덱스 검사를 실행하고, ID 중복·문서 ID 일치를 확인한다. 쪽수와 쪽별 텍스트를 알면 QS-5의 쪽번호 범위·발췌 일치 검사도 한다. 개발 서버는 `document_id`가 QS-4 자료면 `backend.materials.load_material()`로 자동으로 찾아 쓴다. 문제 하나라도 걸리면 지도를 만들지 않고 **모든 사유를 위치·문제 ID와 함께** 돌려준다(`QuestionDataError.issues`, HTTP 422). `skip_invalid=True`면 걸린 문제만 빼고 만든다.
 - **필요한 문제 수:** 자료마다 2개 이상. 노드당 몬스터 2~3마리이고 몬스터 한 마리가 문제 하나를 쓴다. 전투 노드는 약 n/2.5개(최소 1, 최대 12)이며, 노드 수가 상한에 걸리지 않으면 문제를 **모두** 쓴다. 예: 2~3문제면 전투 노드 1개, 24문제면 10개, 30문제 이상이면 12개. 상한을 넘는 문제는 지도에 여분(`spare_question_ids`)으로 저장해 둔다. 같은 문제를 두 번 쓰지 않는다.
 - **순서:** `source_page` 순으로 정렬해 중앙에 가까운 노드부터 배정한다. 파일 안의 순서는 상관없다.
@@ -131,6 +135,7 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 - 목업과 달리 **미발견 노드와 그 간선은 보내지 않는다** (기능 명세 F2). 구름·배경은 `areas[].bounds`로 그린다.
 - 정답·해설·근거는 맞히거나 PASS·오류 제외한 뒤에만 `reveal`로 보낸다. 차례를 기다리는 몬스터의 문제도 보내지 않는다.
 - 목업의 `completeBattle`은 실제 답안 행동(`answer`)으로, `endPreview`는 `end_exploration`으로 바뀐다.
+- **마지막 문제의 피드백:** 마지막 몬스터를 맞히거나 PASS·오류 제외하면 같은 응답에서 전투가 끝나므로 응답의 `snapshot.battle`은 `null`이고, 그 문제의 정답·해설·근거는 이벤트(`answer_judged`·`item_used`·`question_excluded`의 `reveal`)에만 있다. 화면은 보상·결과로 넘어가기 전에 이 `reveal`을 보여 줘야 한다 (기능 명세 F4). 복기의 마지막 문제도 같다 (`review_answer`의 `reveal` 다음 `review_completed`). 확인 페이지는 직전 화면의 문제와 이 이벤트로 요약 카드를 만든다 (`devpage.html`의 `buildRecap`). 결과(`build_result`)와 오답 노트에서도 해결한 문제의 `reveal`을 다시 볼 수 있다.
 
 행동(요청 본문). `enemy_slot`은 생략하며, 넣으면 지금 차례인 몬스터인지 확인한다(오래된 화면에서 보낸 요청 방지).
 
@@ -223,9 +228,10 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 
 | 확인한 것 | 방법 |
 | --- | --- |
-| JSON 입력 검사·지도 생성·전투 규칙·복기·오답 노트·화면 상태·결과·개발 서버 (227개 테스트, 백엔드 테스트 50개도 그대로 통과) | `uv.lock`과 같은 버전(Python 3.12, pydantic 2.14.3, pypdf 7.1.1)에서 실행 |
+| JSON 입력 검사(잘못된 값 전수 대입 포함)·지도 생성·전투 규칙·복기·오답 노트·화면 상태·결과·개발 서버·CLI (테스트 전체는 `pytest engine/tests`, 백엔드 테스트도 그대로 통과) | `uv.lock`과 같은 버전(Python 3.12, pydantic 2.14.3, pypdf 7.1.1)에서 실행 |
 | 샘플 AI 결과가 QS-5 `validate_questions()`를 통과 | 테스트에서 팀원의 검증 함수를 직접 호출 |
 | QS-4로 저장한 자료(`tests/fixtures/cache-text.pdf`)의 쪽 텍스트로 발췌 대조 | 테스트에서 `backend.materials.store_material()`로 저장 후 개발 서버에 JSON 업로드 |
-| 확인 페이지: 난이도 선택 창 → 순차 전투 → 보상 → 오답 노트 → 복기 → 탐험 종료 후 복기·오답 노트 | 개발 서버를 띄우고 헤드리스 Chrome으로 클릭 조작·화면 캡처 |
+| 확인 페이지: 난이도 선택 창 → 순차 전투 → 마지막 문제 피드백(정답·PASS) → 보상 → 오답 노트 → 복기 완료 요약 → 탐험 종료 후 복기·오답 노트, 문제 2개 지도 완주 | 개발 서버를 띄우고 헤드리스 Chrome으로 클릭 조작·화면 캡처 |
+| `engine new --pages`에 QS-4 `pages.json` 전달 | 테스트에서 `store_material()`로 PDF를 저장한 뒤 CLI 실행 |
 
-아직 확인하지 않은 것: 실제 AI가 만든 문제 파일, 제출용 화면 연결, Windows에서의 실행.
+아직 확인하지 않은 것: 실제 AI가 만든 문제 파일, 제출용 화면 연결.

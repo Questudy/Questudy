@@ -128,8 +128,8 @@ def _decode(data: str | bytes) -> str:
     return data.lstrip("﻿").strip()
 
 
-def _documents(data) -> list[tuple[dict, list[tuple[str, object]]]]:
-    """입력을 [(자료 정보, [(위치, 문제 원본)])]로 바꾼다."""
+def _documents(data) -> list[tuple[dict, str, list[tuple[str, object]]]]:
+    """입력을 [(자료 정보, 자료 정보 위치, [(위치, 문제 원본)])]로 바꾼다."""
     if isinstance(data, (str, bytes)):
         text = _decode(data)
         if not text:
@@ -143,11 +143,11 @@ def _documents(data) -> list[tuple[dict, list[tuple[str, object]]]]:
                 rows = qs5.parse_jsonl(text)  # QS-5와 같은 JSONL 규칙 (빈 줄·문법 오류 거절)
             except ValueError as exc:
                 raise QuestionDataError([DataIssue(str(exc))]) from None
-            return [({}, [(f"{i}번째 줄", row) for i, row in enumerate(rows, start=1)])]
+            return [({}, "", [(f"{i}번째 줄", row) for i, row in enumerate(rows, start=1)])]
         data = parsed
 
     if isinstance(data, list):
-        return [({}, [(f"{i}번째 문제", row) for i, row in enumerate(data, start=1)])]
+        return [({}, "", [(f"{i}번째 문제", row) for i, row in enumerate(data, start=1)])]
     if isinstance(data, dict):
         if "documents" in data:
             docs = data["documents"]
@@ -158,15 +158,37 @@ def _documents(data) -> list[tuple[dict, list[tuple[str, object]]]]:
                 if not isinstance(doc, dict) or not isinstance(doc.get("questions"), list):
                     raise QuestionDataError([DataIssue(f"documents[{n - 1}]에 questions 목록이 없습니다.")])
                 meta = {k: v for k, v in doc.items() if k != "questions"}
-                result.append((meta, [(f"documents[{n - 1}].questions[{i}]", row) for i, row in enumerate(doc["questions"])]))
+                rows = [(f"documents[{n - 1}].questions[{i}]", row) for i, row in enumerate(doc["questions"])]
+                result.append((meta, f"documents[{n - 1}]", rows))
             return result
         if "questions" in data:
             if not isinstance(data["questions"], list):
                 raise QuestionDataError([DataIssue("questions는 문제 객체의 목록이어야 합니다.")])
             meta = {k: v for k, v in data.items() if k != "questions"}
-            return [(meta, [(f"questions[{i}]", row) for i, row in enumerate(data["questions"])])]
-        return [({}, [("1번째 문제", data)])]  # 문제 하나만 담긴 객체
+            return [(meta, "자료 정보", [(f"questions[{i}]", row) for i, row in enumerate(data["questions"])])]
+        return [({}, "", [("1번째 문제", data)])]  # 문제 하나만 담긴 객체
     raise QuestionDataError([DataIssue("JSON 배열, JSONL 텍스트, 또는 questions를 가진 객체여야 합니다.")])
+
+
+def _check_meta(meta: dict, where: str) -> list[DataIssue]:
+    """자료 정보(문제 목록을 감싼 객체)의 선택 필드를 검사한다. 넣은 필드는 형식이 맞아야 한다 (null 불가)."""
+    issues = []
+    for key in ("document_id", "material_id", "title", "file_name"):
+        if key in meta and not isinstance(meta[key], str):
+            issues.append(DataIssue(f"자료형 오류: {key}는 문자열이어야 합니다 (값: {meta[key]!r}).", where))
+    for key in ("document_id", "material_id"):
+        if isinstance(meta.get(key), str) and not meta[key].strip():
+            issues.append(DataIssue(f"빈 문자열 오류: {key}", where))
+    if "page_count" in meta and not (_is_int(meta["page_count"]) and meta["page_count"] >= 1):
+        issues.append(DataIssue(f"자료형 오류: page_count는 1 이상의 정수여야 합니다 (값: {meta['page_count']!r}).", where))
+    for key in ("difficulty_level", "level"):
+        if key in meta and not (_is_int(meta[key]) and 1 <= meta[key] <= 10):
+            issues.append(DataIssue(f"{key}은 1~10 사이의 정수여야 합니다 (값: {meta[key]!r}).", where))
+    return issues
+
+
+def _is_int(value: object) -> bool:
+    return type(value) is int  # bool(True/False)과 실수는 정수로 보지 않는다
 
 
 def _strip_line(message: str) -> str:
@@ -193,10 +215,15 @@ def load_question_sets(
     skip_invalid=True이면 잘못된 문제만 빼고 진행하며, 빠진 문제는 QuestionSet.skipped에 남긴다.
     """
     issues: list[DataIssue] = []
+    fatal: list[DataIssue] = []  # 자료 정보 오류: skip_invalid여도 진행하지 않는다
     groups: dict[str, dict] = {}
     seen_ids: dict[str, str] = {}
 
-    for meta, rows in _documents(data):
+    for meta, meta_where, rows in _documents(data):
+        meta_issues = _check_meta(meta, meta_where)
+        if meta_issues:
+            fatal.extend(meta_issues)
+            continue
         meta_doc = meta.get("document_id") or meta.get("material_id")
         for where, raw in rows:
             qid = str(raw.get("id")) if isinstance(raw, dict) and raw.get("id") is not None else None
@@ -231,7 +258,7 @@ def load_question_sets(
             problem = None
             if pages:
                 try:
-                    qs5.validate_source_page([raw], int(pages))
+                    qs5.validate_source_page([raw], pages)
                 except ValueError as exc:
                     problem = _strip_line(str(exc))
             if problem is None and texts:
@@ -248,9 +275,6 @@ def load_question_sets(
         if not kept and not group["skipped"]:
             continue
         level = meta.get("difficulty_level", meta.get("level"))
-        if level is not None and (type(level) is not int or not 1 <= level <= 10):
-            issues.append(DataIssue(f"difficulty_level은 1~10 사이의 정수여야 합니다: {level!r}"))
-            level = None
         name = meta.get("file_name") or (file_name if single else None) or ""
         doc_title = meta.get("title") or (title if single else None) or (Path(name).stem if name else "") or f"학습 자료 {index}"
         sets.append(
@@ -265,6 +289,8 @@ def load_question_sets(
             )
         )
 
+    if fatal:
+        raise QuestionDataError(fatal + issues)
     if issues and not skip_invalid:
         raise QuestionDataError(issues)
     sets = [s for s in sets if s.questions]
@@ -279,6 +305,51 @@ def load_question_set(data: str | bytes | list | dict, **kwargs) -> QuestionSet:
     if len(sets) != 1:
         raise QuestionDataError([DataIssue(f"자료가 {len(sets)}개 들어 있습니다. load_question_sets()를 쓰세요.")])
     return sets[0]
+
+
+def parse_page_texts(data: str | bytes | dict | list) -> tuple[int | None, dict[int, str]]:
+    """쪽별 텍스트 파일을 (쪽수 또는 None, {쪽번호: 텍스트})로 바꾼다. 발췌 검사(QS-5)에 쓴다.
+
+    받는 모양
+      - QS-4 pages.json: {"material_id", "page_count", "pages": [{"page_number": 1, "text": "…", ...}]}
+      - {"pages": {"1": "…", "2": "…"}} (engine/samples/sample_pages.json과 같은 모양, page_count 선택)
+      - {"1": "…", "2": "…"} 또는 [{"page_number": 1, "text": "…"}]
+    모양이 다르면 QuestionDataError.
+    """
+    def fail(message: str) -> QuestionDataError:
+        return QuestionDataError([DataIssue(message, "쪽 텍스트 파일")])
+
+    if isinstance(data, (str, bytes)):
+        try:
+            data = json.loads(_decode(data))
+        except json.JSONDecodeError as exc:
+            raise fail(f"JSON 문법 오류 - {exc.msg}") from None
+    page_count = None
+    pages: object = data
+    if isinstance(data, dict) and "pages" in data:
+        pages = data["pages"]
+        if "page_count" in data:
+            page_count = data["page_count"]
+            if not _is_int(page_count) or page_count < 1:
+                raise fail(f"page_count는 1 이상의 정수여야 합니다 (값: {page_count!r}).")
+    texts: dict[int, str] = {}
+    if isinstance(pages, list):
+        for i, item in enumerate(pages):
+            if not isinstance(item, dict) or not _is_int(item.get("page_number")) or not isinstance(item.get("text"), str):
+                raise fail(f"pages[{i}]는 page_number(정수)와 text(문자열)를 가진 객체여야 합니다.")
+            texts[item["page_number"]] = item["text"]
+    elif isinstance(pages, dict):
+        for key, text in pages.items():
+            if not str(key).strip().isdigit() or not isinstance(text, str):
+                raise fail(f"'{key}' 쪽: 키는 쪽번호, 값은 텍스트(문자열)여야 합니다.")
+            texts[int(key)] = text
+    else:
+        raise fail("QS-4 pages.json, {쪽번호: 텍스트} 객체, 또는 [{page_number, text}] 목록이어야 합니다.")
+    if not texts:
+        raise fail("쪽 텍스트가 하나도 없습니다.")
+    if any(n < 1 for n in texts):
+        raise fail("쪽번호는 1부터입니다.")
+    return page_count, texts
 
 
 def load_question_file(path: str | Path, **kwargs) -> list[QuestionSet]:
@@ -299,7 +370,9 @@ def _check_one(raw: object) -> str | None:
         qs5.validate_answer_index(raw)
     except ValueError as exc:
         return str(exc)
-    concept = raw.get("concept")
-    if concept is not None and not isinstance(concept, str):
-        return "자료형 오류: concept는 str이어야 합니다."
+    # 쪽수를 몰라도 근거 쪽번호는 1부터다 (쪽수를 알면 범위 검사는 QS-5 validate_source_page가 한다)
+    if raw["source_page"] < 1:
+        return f"페이지 범위 오류: source_page는 1 이상이어야 합니다 (값: {raw['source_page']})."
+    if "concept" in raw and not isinstance(raw["concept"], str):
+        return f"자료형 오류: concept는 문자열이어야 합니다 (값: {raw['concept']!r}). 개념이 없으면 필드를 빼 주세요."
     return None

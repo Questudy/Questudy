@@ -141,11 +141,68 @@ def test_concept_is_optional_and_round_trips():
         load_question_set(jsonl(q(concept=3)))
 
 
+# --------------------------------------------------------------------------- 잘못된 입력은 위치·사유와 함께 거절 (리뷰 반영)
+BAD_VALUES = [None, True, 1.5, -1, 0, "", "six", [], {}, ["a"]]
+
+
+def test_reviewed_cases_are_rejected_with_location():
+    with pytest.raises(QuestionDataError) as err:
+        load_question_set({"document_id": "doc001", "page_count": "six", "questions": [q()]})
+    assert [(i.where, "page_count" in i.message) for i in err.value.issues] == [("자료 정보", True)]
+
+    with pytest.raises(QuestionDataError) as err:
+        load_question_set(jsonl(q(), q(id="q2", concept=None)))
+    issue = err.value.issues[0]
+    assert (issue.where, issue.question_id) == ("2번째 줄", "q2") and "concept" in issue.message
+
+    # 쪽수를 몰라도 근거 쪽번호는 1 이상이어야 한다
+    for page in (0, -3):
+        with pytest.raises(QuestionDataError) as err:
+            load_question_set(jsonl(q(source_page=page)))
+        assert "source_page는 1 이상" in err.value.issues[0].message
+
+
+@pytest.mark.parametrize("field", ["document_id", "title", "file_name", "page_count", "difficulty_level", "level"])
+@pytest.mark.parametrize("value", [v for v in BAD_VALUES if not isinstance(v, str)] + ["six"])
+def test_wrapper_fields_must_have_the_right_type(field, value):
+    data = {"document_id": "doc001", "questions": [q()], field: value}
+    if field in ("title", "file_name") and isinstance(value, str):
+        assert load_question_set(data).questions  # 문자열이면 된다
+        return
+    with pytest.raises(QuestionDataError) as err:
+        load_question_set(data)
+    issue = err.value.issues[0]
+    if field == "document_id" and value == "six":  # 형식은 맞지만 문제의 document_id와 다르다
+        assert issue.where == "questions[0]" and "문서 ID 불일치" in issue.message
+    else:
+        assert issue.where == "자료 정보" and field in issue.message
+
+
+def test_wrapper_errors_are_fatal_even_with_skip_invalid():
+    data = {"documents": [
+        {"document_id": "d1", "page_count": 0, "questions": [q(id="a", document_id="d1")]},
+        {"document_id": "d2", "questions": [q(id="b", document_id="d2")]},
+    ]}
+    with pytest.raises(QuestionDataError) as err:
+        load_question_sets(data, skip_invalid=True)
+    assert err.value.issues[0].where == "documents[0]"
+
+
+@pytest.mark.parametrize("field", ["id", "document_id", "difficulty", "question", "options", "answer_index", "explanation", "source_page", "source_excerpt", "concept"])
+@pytest.mark.parametrize("value", BAD_VALUES)
+def test_any_field_value_gives_a_result_or_a_data_issue(field, value):
+    """어떤 값이 들어와도 정상 결과나 QuestionDataError(→ 422)만 나온다. 다른 예외(→ 500)가 나면 실패."""
+    try:
+        load_question_sets(jsonl(q(**{field: value}), q(id="q2")))
+    except QuestionDataError as err:
+        assert err.issues and all(i.message and i.where for i in err.issues)
+
+
 def test_map_difficulty_level_can_come_with_the_wrapper_object():
     qs = load_question_set({"document_id": "doc001", "difficulty_level": 7, "questions": [q()]})
     assert qs.difficulty_level == 7
     assert load_question_set({"document_id": "doc001", "level": 3, "questions": [q()]}).difficulty_level == 3
-    for bad in (0, 11, "7", 7.5, True):
+    for bad in (0, 11, "7", 7.5, True, None):
         with pytest.raises(QuestionDataError) as err:
             load_question_set({"document_id": "doc001", "difficulty_level": bad, "questions": [q()]})
         assert "difficulty_level" in err.value.issues[0].message

@@ -143,3 +143,43 @@ def test_demo_maps_persist_and_restart(client, tmp_path):
     with TestClient(create_app(root=tmp_path)) as again:
         assert again.get(f"/api/engine/maps/{map_id}").json()["session"]["status"] == "ended"
         assert again.post(f"/api/engine/maps/{map_id}/restart").json()["session"]["status"] == "active"
+
+
+# --------------------------------------------------------------------------- 리뷰 반영: 잘못된 입력은 500이 아니라 422
+def _question(i, **overrides):
+    row = {"id": f"q{i}", "document_id": "d1", "difficulty": "하", "question": "질문?", "options": ["가", "나"],
+           "answer_index": 0, "explanation": "해설", "source_page": 1, "source_excerpt": "발췌"}
+    row.update(overrides)
+    return row
+
+
+@pytest.mark.parametrize(
+    ("payload", "where", "text"),
+    [
+        ({"document_id": "d1", "page_count": "six", "questions": [_question(1), _question(2)]}, "자료 정보", "page_count"),
+        ([_question(1), _question(2, concept=None)], "2번째 문제", "concept"),
+        ([_question(1, source_page=0), _question(2)], "1번째 문제", "source_page는 1 이상"),
+        ({"document_id": "d1", "file_name": 3, "questions": [_question(1), _question(2)]}, "자료 정보", "file_name"),
+    ],
+)
+def test_reviewed_bad_inputs_return_422_with_location(client, payload, where, text):
+    res = client.post("/api/engine/maps?difficulty=5", content=json.dumps(payload, ensure_ascii=False).encode())
+    assert res.status_code == 422, res.text
+    issue = res.json()["detail"]["issues"][0]
+    assert issue["where"] == where and text in issue["message"]
+
+
+def test_no_input_shape_causes_a_server_error(tmp_path):
+    bad_values = [None, True, 1.5, -1, 0, "", "six", [], {}, ["a"]]
+    payloads = []
+    for field in _question(1) | {"concept": "개념"}:
+        payloads += [[_question(1, **{field: v}), _question(2)] for v in bad_values]
+    for field in ("document_id", "material_id", "title", "file_name", "page_count", "difficulty_level", "level", "questions"):
+        payloads += [{"document_id": "d1", "questions": [_question(1), _question(2)], field: v} for v in bad_values]
+    payloads += [{"documents": v} for v in bad_values]
+    bodies = [json.dumps(p, ensure_ascii=False).encode() for p in payloads]
+    bodies += [b"", b"\xff\xfe", b"null", b"5", b'"x"', b"[]", b"{}", b"[[]]", b'{"questions": [null]}']
+    with TestClient(create_app(root=tmp_path), raise_server_exceptions=False) as c:
+        for body in bodies:
+            status = c.post("/api/engine/maps?difficulty=5", content=body).status_code
+            assert status in (200, 422), body

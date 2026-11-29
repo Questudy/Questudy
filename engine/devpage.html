@@ -63,6 +63,10 @@
   .note { border-left:4px solid var(--bad); padding:8px 10px; margin-top:10px; background:#fbf7f1; border-radius:0 8px 8px 0; }
   .note .q { font-weight:600; line-height:1.5; }
   .flash { background:#e1efe2; color:#2f6b35; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:14px; }
+  .recap { border:1px solid #cfe3d1; background:#f6fbf6; border-radius:10px; padding:10px; margin-bottom:12px; }
+  .recap h3 { font-size:14px; margin:0 0 4px; color:#2f6b35; }
+  .recap .enemy { background:#fff; }
+  .recap .latest { border-color:var(--accent); }
   .nodeBtns { display:flex; gap:6px; margin-top:5px; }
   .nodeBtns .opt { margin-top:0; flex:1; }
   .nodeBtns button:not(.opt) { white-space:nowrap; }
@@ -111,7 +115,7 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { mapId: null, snap: null, status: null, showResult: null, showNote: null, flash: null };
+const state = { mapId: null, snap: null, status: null, showResult: null, showNote: null, flash: null, recap: null };
 const OUTCOME = { first_try_correct: "한 번에 정답", retry_correct: "재시도 정답", passed: "PASS", excluded: "오류 제외", unresolved: "미해결" };
 const NODE_STATUS = { current: "현재 위치", completed: "클리어", available: "도전 가능", locked: "잠김", failed: "실패 (재도전 가능)" };
 
@@ -165,7 +169,7 @@ async function loadMaps(select) {
 }
 function closeOverlays() { state.showResult = null; state.showNote = null; }
 async function openMap(id) {
-  state.mapId = id; closeOverlays(); state.flash = null; remember(id);
+  state.mapId = id; closeOverlays(); state.flash = null; state.recap = null; remember(id);
   state.snap = await api(`/api/engine/maps/${encodeURIComponent(id)}`);
   $("mapSelect").value = id; $("log").replaceChildren();
   logLine("지도를 열었어요: " + state.snap.title);
@@ -173,16 +177,58 @@ async function openMap(id) {
 }
 async function act(action) {
   try {
-    const wasActive = state.snap?.session.status === "active";
+    const before = state.snap;
+    const wasActive = before?.session.status === "active";
     const res = await post(`/api/engine/maps/${encodeURIComponent(state.mapId)}/actions`, action);
     state.snap = res.snapshot; closeOverlays(); state.flash = null;
     res.events.forEach(logEvent);
-    const done = res.events.find((e) => e.type === "review_completed");
-    if (done) state.flash = { nodeId: done.nodeId, text: `복기 완료! ${done.total}문제 중 ${done.firstTry}문제를 한 번에 맞혔어요.` };
+    // 마지막 문제로 전투·복기가 끝나면 응답의 snapshot에는 그 문제가 없다. 화면이 바뀌어도
+    // 방금 푼 문제의 정답·해설·근거를 볼 수 있게 직전 화면과 이벤트로 요약을 만든다 (기능 명세 F4).
+    state.recap = buildRecap(before, res.events);  // 다음 행동(보상 선택 등)을 하면 사라진다
     render();
     if (res.events.some((e) => e.type === "battle_won" || e.type === "map_ended")) loadMaps(state.mapId).catch(() => {});
-    if (wasActive && state.snap.session.status === "ended") showResult();
+    // 요약이 있으면 결과 화면으로 바로 넘기지 않는다 (요약 아래 '결과 보기' 버튼)
+    if (wasActive && state.snap.session.status === "ended" && !state.recap) showResult();
   } catch (e) { toast(e.message); }
+}
+function buildRecap(before, events) {
+  const won = events.find((e) => e.type === "battle_won");
+  if (won && before?.battle) {
+    const b = before.battle;
+    const resolved = new Map();  // 이번 행동으로 끝난 몬스터: 정답·PASS·오류 제외 이벤트에 reveal이 있다
+    for (const e of events) {
+      if (e.reveal && e.enemySlot != null) resolved.set(e.enemySlot, { reveal: e.reveal, label: e.type === "item_used" ? "PASS" : e.type === "question_excluded" ? "오류 제외" : e.outcome === "retry_correct" ? "재시도 정답" : "한 번에 정답" });
+    }
+    const entries = [];
+    for (const enemy of b.enemies) {
+      if (enemy.reveal) entries.push({ question: enemy.question.question, options: enemy.question.options, reveal: enemy.reveal, label: OUTCOME[enemy.outcome] || enemy.status });
+      else if (resolved.has(enemy.slot) && b.current?.slot === enemy.slot) {
+        const r = resolved.get(enemy.slot);
+        entries.push({ question: b.current.question.question, options: b.current.question.options, reveal: r.reveal, label: r.label, latest: true });
+      }
+    }
+    return { title: `전투 승리! ${nodeById(won.nodeId)?.title || ""}에서 푼 문제`, entries };
+  }
+  const done = events.find((e) => e.type === "review_completed");
+  if (done && before?.review) {
+    const r = before.review;
+    const last = events.filter((e) => e.type === "review_answer" && e.correct).pop();
+    const entries = r.solved.map((q) => ({ question: q.question, options: q.options, reveal: q.reveal, label: "복기" }));
+    if (last) entries.push({ question: r.current.question, options: r.current.options, reveal: last.reveal, label: last.firstTry ? "한 번에 정답" : "재시도 정답", latest: true });
+    return { title: `복기 완료! ${done.total}문제 중 ${done.firstTry}문제를 한 번에 맞혔어요`, entries };
+  }
+  return null;
+}
+function recapBox() {
+  const r = state.recap;
+  if (!r) return "";
+  const card = (e) => el("div", { class: "enemy done" + (e.latest ? " latest" : "") },
+    el("div", { class: "row" }, el("span", { class: "badge" }, e.latest ? `방금 푼 문제 · ${e.label}` : e.label)),
+    el("div", { class: "q" }, e.question), revealBox(e.options, e.reveal));
+  // 방금 푼 문제는 펼쳐 두고, 앞서 푼 문제(전투 중에 이미 본 것)는 접어 둔다
+  const latest = r.entries.filter((e) => e.latest), earlier = r.entries.filter((e) => !e.latest);
+  return el("div", { class: "recap" }, el("h3", {}, r.title), latest.map(card),
+    earlier.length ? el("details", { class: "past" }, el("summary", {}, `앞서 푼 문제 ${earlier.length}개 (정답·해설)`), earlier.map(card)) : null);
 }
 
 // ------------------------------------------------------------------ 생성
@@ -318,11 +364,11 @@ function renderPanel() {
   if (phase === "battle") return renderBattle(box, s.battle);
   if (phase === "reward") {
     const names = state.status?.itemNames || {};
-    return box.replaceChildren(el("h2", {}, "전투 승리! 보상을 하나 고르세요"),
+    return box.replaceChildren(recapBox(), el("h2", {}, "보상을 하나 고르세요"),
       el("div", { class: "row" }, s.reward.options.map((o) =>
         el("button", { class: "primary", onclick: () => act({ type: "claim_reward", option_index: o.index }) }, `${names[o.item] || o.item} ×${o.quantity}`))));
   }
-  const flash = state.flash ? el("div", { class: "flash" }, state.flash.text) : null;
+  const flash = state.recap ? recapBox() : state.flash ? el("div", { class: "flash" }, state.flash.text) : null;
   if (phase === "ended") {
     const cleared = s.nodes.filter((n) => n.cleared);
     return box.replaceChildren(flash || "", el("h2", {}, s.session.endReason === "completed" ? "지도 완료!" : "탐험을 종료했어요"),
@@ -454,7 +500,8 @@ function renderResult(box, r) {
     const label = { cleared: "클리어", failed: `실패 ${n.failures}회`, not_cleared: "미클리어", undiscovered: "미발견" }[n.status] || n.status;
     rows.push(el("tr", {}, el("td", {}, n.title), el("td", {}, `${n.questionCount}`), el("td", {}, label + (n.status === "cleared" && n.failures ? ` (실패 ${n.failures}회 후)` : ""))));
     for (const q of n.questions) {
-      rows.push(el("tr", {}, el("td", { colspan: 2, class: "muted" }, "　└ " + q.question), el("td", {}, (OUTCOME[q.outcome] || q.outcome) + (q.reviewCount ? ` · 복기 ${q.reviewCount}회` : ""))));
+      const detail = q.reveal ? el("details", {}, el("summary", {}, "정답·해설 보기"), revealBox(q.options, q.reveal)) : null;
+      rows.push(el("tr", {}, el("td", { colspan: 2, class: "muted" }, "　└ " + q.question, detail), el("td", {}, (OUTCOME[q.outcome] || q.outcome) + (q.reviewCount ? ` · 복기 ${q.reviewCount}회` : ""))));
     }
   }
   box.replaceChildren(
@@ -514,7 +561,7 @@ $("resultBtn").onclick = showResult;
 $("endBtn").onclick = () => { if (confirm("탐험을 종료할까요? 종료하면 이 지도의 결과가 확정돼요.")) act({ type: "end_exploration" }); };
 $("restartBtn").onclick = async () => {
   if (!confirm("이 지도를 처음 상태로 되돌릴까요? (개발 확인용)")) return;
-  try { state.snap = await post(`/api/engine/maps/${encodeURIComponent(state.mapId)}/restart`); closeOverlays(); state.flash = null; logLine("처음부터 다시 시작"); render(); } catch (e) { toast(e.message); }
+  try { state.snap = await post(`/api/engine/maps/${encodeURIComponent(state.mapId)}/restart`); closeOverlays(); state.flash = null; state.recap = null; logLine("처음부터 다시 시작"); render(); } catch (e) { toast(e.message); }
 };
 
 (async function init() {
