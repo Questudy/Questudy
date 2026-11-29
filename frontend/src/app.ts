@@ -1,279 +1,860 @@
-import { icon, hydrateIcons } from './icons.ts';
-import { defs, renderLandscape, renderPaths, renderDecorations, renderClouds, selectionRing } from './artwork.ts';
-import { mapService } from './services/map-service.ts';
-import { createCamera } from './camera.ts';
-import { difficultyOptions, renderDifficultyCards } from './difficulty.ts';
-import { makePanelMovable } from './movable-panel.ts';
-import type { Difficulty, MapArea, MapNode, MapSnapshot } from './types.ts';
+import { clearBattle, createExplorationLayout, type StageNode } from './data/exploration.ts';
+import { monsterDefinition, monstersForNode } from './data/monsters.ts';
+import { art, mapImage, monster, monsterSprite } from './exploration-art.ts';
+import { explorationResultMarkup, type QuestionRecord } from './exploration-result.ts';
+import { battleService, type BattleMonster, type BattleSnapshot } from './services/battle-service.ts';
 
-function $<T extends Element = HTMLElement>(selector: string): T {
-  const element = document.querySelector<T>(selector);
-  if (!element) throw new Error(`Missing element: ${selector}`);
-  return element;
-}
-const escape = (value: unknown) => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-const difficultyNames = { easy: '하', normal: '중', hard: '상' };
-let map: MapSnapshot;
-let selectedId = 'start', panelOpen = true, busy = false, availableCursor = -1;
-let toastTimer: ReturnType<typeof setTimeout> | undefined;
-let previousDiscovery = new Set<string>();
-const dialog = $<HTMLDialogElement>('#dialog');
-hydrateIcons();
-
-const camera = createCamera($('#viewport'), $<SVGElement>('#world'), state => {
-  $('#zoom-label').textContent = `${Math.round(state.zoom*100)}%`;
-  // Fit-to-map can expose space beyond the finite world. Extend only the fog
-  // to cover that space, keeping nodes, discovery and camera scale unchanged.
-  const x = Math.min(0, state.x-state.width/state.zoom/2);
-  const y = Math.min(0, state.y-state.height/state.zoom/2);
-  const bounds = { x, y,
-    width: Math.max(2400, state.x+state.width/state.zoom/2)-x,
-    height: Math.max(1800, state.y+state.height/state.zoom/2)-y };
-  for (const element of ['#fog-mask', '#fog-base', '#fog-surface'].map(selector => document.querySelector(selector))) {
-    if (element) for (const [key, value] of Object.entries(bounds)) element.setAttribute(key, String(value));
+const nodes = createExplorationLayout();
+const initialNodeStates = nodes.map(node => node.state);
+const saveKey = 'questudy:database-3:preview:v2';
+type ItemKind = 'potion' | 'pass';
+type SavedProgress = {
+  cleared: string[]; playerHp: number; inventory?: Record<ItemKind, number>; passArmed?: boolean;
+  questionRecords?: [string, QuestionRecord][]; elapsedMs?: number; passedNodes?: number;
+};
+const questionRecords = new Map<string, QuestionRecord>();
+let elapsedMs = 0;
+let clockStarted: number | null = performance.now();
+let passedNodes = 0;
+const inventory = { potion: 2, pass: 1 };
+let passArmed = false;
+const itemLabels = { potion: '회복 물약', pass: 'PASS' };
+const itemDescriptions = { potion: 'HP를 최대 3 회복해요', pass: '다음 도전 가능 노드를 건너뛰어요' };
+let playerHp = 8;
+try {
+  const saved = JSON.parse(localStorage.getItem(saveKey) ?? 'null') as SavedProgress | null;
+  if (saved) {
+    const cleared = new Set(saved.cleared);
+    nodes.forEach(node => {
+      if (cleared.has(node.id)) node.state = 'clear';
+      else if (node.state === 'locked' && nodes.some(parent => parent.children.includes(node.id) && cleared.has(parent.id))) node.state = 'ready';
+    });
+    playerHp = Math.max(1, Math.min(10, saved.playerHp));
+    for (const kind of ['potion', 'pass'] as const) {
+      const count = saved.inventory?.[kind];
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) inventory[kind] = count;
+    }
+    passArmed = saved.passArmed === true && inventory.pass > 0;
+    elapsedMs = Number.isFinite(saved.elapsedMs) ? Math.max(0, saved.elapsedMs!) : 0;
+    passedNodes = Number.isSafeInteger(saved.passedNodes) ? Math.max(0, saved.passedNodes!) : 0;
+    for (const [key, record] of saved.questionRecords ?? []) {
+      if (typeof key === 'string' && typeof record?.question === 'string' && typeof record.answer === 'string'
+        && typeof record.explanation === 'string' && Number.isSafeInteger(record.wrongAttempts) && typeof record.solved === 'boolean') {
+        questionRecords.set(key, record);
+      }
+    }
+    if (nodes.every(node => node.state === 'clear')) clockStarted = null;
   }
-  const view = document.querySelector('#mini-view');
-  if (view) {
-    view.setAttribute('x', String(Math.max(0,state.x-state.width/state.zoom/2)));
-    view.setAttribute('y', String(Math.max(0,state.y-state.height/state.zoom/2)));
-    view.setAttribute('width', String(Math.min(2400,state.width/state.zoom)));
-    view.setAttribute('height', String(Math.min(1800,state.height/state.zoom)));
+} catch { /* A corrupt local preview must not block the map. */ }
+const byId = new Map(nodes.map(node => [node.id, node]));
+const edges = nodes.flatMap(node => node.children.map(id => [node, byId.get(id)!] as const));
+const colors = { green: '#5caa82', blue: '#609bcd', purple: '#9e82c9' };
+const states = { clear: '클리어', ready: '도전 가능', locked: '잠김' };
+const bounds = {
+  x: Math.min(...nodes.map(node => node.x)) - 340,
+  y: Math.min(...nodes.map(node => node.y)) - 220,
+  right: Math.max(...nodes.map(node => node.x)) + 420,
+  bottom: Math.max(...nodes.map(node => node.y)) + 260,
+};
+const worldWidth = bounds.right - bounds.x;
+const worldHeight = bounds.bottom - bounds.y;
+const worldView = [bounds.x, bounds.y, worldWidth, worldHeight].join(' ');
+let selectedId = 'n12';
+const total = nodes.filter(node => node.id !== 'n1').length;
+let activeBattle: BattleSnapshot | null = null;
+let selectedAnswer: number | null = null;
+let battleBusy = false;
+
+function saveProgress() {
+  if (clockStarted !== null) {
+    const now = performance.now();
+    elapsedMs += now - clockStarted;
+    clockStarted = allNodesCleared() ? null : now;
   }
-});
-
-function toast(message: string) { clearTimeout(toastTimer); $('#toast').textContent = message; $('#toast').classList.add('visible'); toastTimer = setTimeout(() => $('#toast').classList.remove('visible'), 3600); }
-function nodeById(id: string): MapNode {
-  const node = map.nodes.find(n => n.id === id);
-  if (!node) throw new Error(`Unknown node: ${id}`);
-  return node;
-}
-function areaFor(node: MapNode) { return map.areas.find(a => a.id === node.areaId); }
-function requireArea(node: MapNode): MapArea {
-  const area = areaFor(node);
-  if (!area) throw new Error(`Node has no document area: ${node.id}`);
-  return area;
-}
-function getAvailable() { return map.nodes.filter(n => map.session.reachable.includes(n.id) && !map.session.completed.includes(n.id)); }
-function focusPosition(x: number, y: number) {
-  camera.state.zoom = Math.max(camera.state.zoom, innerWidth < 600 ? .58 : 1);
-  camera.moveTo(x, y);
-}
-function focusNode(node: MapNode) { focusPosition(node.x, node.y); }
-function artFor(node: MapNode) { return node.kind === 'start' ? 'tent' : node.kind === 'gate' ? 'gate' : map.session.completed.includes(node.id) ? 'green-castle' : 'castle'; }
-function art(node: MapNode, cls='') { return `<svg class="node-art ${cls}" viewBox="0 0 100 94" aria-hidden="true"><use href="#${artFor(node)}"/></svg>`; }
-
-function renderNodes(animateSelection = false) {
-  $('#nodes').innerHTML = map.nodes.filter(n => map.session.discovered.includes(n.id)).map(node => {
-    const selected = node.id === selectedId, complete = map.session.completed.includes(node.id), area = areaFor(node);
-    const description = node.kind === 'start' ? 'START' : node.kind === 'gate' ? `갈림길 ${node.section}` : `스테이지 ${map.areas.indexOf(requireArea(node))+1}-${node.sequence}`;
-    return `<g class="map-node ${selected?'selected':''} ${complete?'is-complete':''}" transform="translate(${node.x} ${node.y})" role="button" tabindex="0" data-node="${node.id}" aria-label="${escape(node.title)}${complete?' (완료)':' (도전 가능)'}" aria-pressed="${selected}">
-      <ellipse class="node-hover" cx="0" cy="-5" rx="53" ry="50"/>
-      ${selected?selectionRing:''}<use href="#${artFor(node)}" x="-45" y="-57" width="90" height="85"/>
-      ${complete && node.kind!=='start'?'<g transform="translate(24 -39)"><circle r="10" fill="#458a68" stroke="#fffcf1" stroke-width="2"/><path d="m-4 0 3 3 5-6" fill="none" stroke="#fff" stroke-width="2"/></g>':''}
-      <g class="node-label"><rect x="-66" y="32" width="132" height="39" rx="3" fill="${selected?'#fff0c5':'#fffdf0'}" stroke="${selected?'#d5ad5c':'#d1c8a9'}"/><text class="node-kicker" text-anchor="middle" y="45">${description}</text><text class="node-name" text-anchor="middle" y="60">${escape(node.title)}</text></g>
-      ${selected?'<g transform="translate(0 -78)"><rect x="-35" y="-13" width="70" height="23" rx="11" fill="#fff9e8" stroke="#c1ae82"/><circle cx="-20" cy="-2" r="3" fill="#d85e4e"/><text x="7" y="2" text-anchor="middle" font-size="10" font-weight="700" fill="#8b6350">현재 선택</text></g>':''}
-    </g>`;
-  }).join('');
-  if (animateSelection) document.querySelector('#nodes .pencil-ring')?.classList.add('is-drawing');
+  const state: SavedProgress = {
+    cleared: nodes.filter(node => node.state === 'clear').map(node => node.id),
+    playerHp, inventory, passArmed, questionRecords: [...questionRecords], elapsedMs, passedNodes,
+  };
+  try { localStorage.setItem(saveKey, JSON.stringify(state)); }
+  catch { showToast('이 브라우저에 진행 기록을 저장하지 못했어요.'); }
 }
 
-function renderMinimap() {
-  const islands = map.areas.map(a => `<ellipse cx="${1200+a.dx*520}" cy="${900+a.dy*460}" rx="415" ry="375" fill="${a.color}" opacity=".55"/>`).join('');
-  const dots = map.nodes.filter(n => map.session.discovered.includes(n.id)).map(n => `<circle cx="${n.x}" cy="${n.y}" r="${n.kind==='start'?24:14}" fill="${n.id===selectedId?'#d76451':map.session.completed.includes(n.id)?'#4f8c63':'#e0bb58'}" stroke="#fff9eb" stroke-width="5"/>`).join('');
-  $('#minimap').innerHTML = `<rect width="2400" height="1800" rx="70" fill="#edf0df"/>${islands}<ellipse cx="1200" cy="900" rx="160" ry="130" fill="#ffe9ab"/>${renderPaths(map,true)}${dots}<rect id="mini-view" fill="#fff9d4" fill-opacity=".15" stroke="#d96b59" stroke-width="13" rx="20" pointer-events="none"/>`;
-  camera.update();
+function allNodesCleared() {
+  return nodes.every(node => node.id === 'n1' || node.state === 'clear');
 }
 
-function renderPanel() {
-  const node = nodeById(selectedId), area = areaFor(node);
-  const complete = map.session.completed.includes(node.id), difficulty = map.session.difficulties[`${node.areaId}:${node.section}`];
-  $('#node-panel').hidden = !panelOpen;
-  $('#reopen-panel').hidden = panelOpen;
-  const sectionCards = area ? [1,2,3].map(section => {
-    const level = map.session.difficulties[`${area.id}:${section}`];
-    return `<div class="section-card ${level?'chosen':''} ${section===node.section?'current-section':''}"><small>${section}구간</small><strong>${level?difficultyNames[level]:'?'}</strong></div>`;
-  }).join('<span class="section-arrow">→</span>') : '';
-  $('#node-panel').innerHTML = `<div class="panel-top"><span class="area-badge" style="--area-color:${area?.light||'#f7edcf'};--area-ink:${area?.dark||'#927745'}">${area?escape(area.name):'모험의 시작점'}</span><button id="close-panel" class="icon-button" aria-label="노드 설명 닫기" title="설명 닫기">${icon('close')}</button></div>
-    <div class="panel-hero">${art(node)}<div><span class="panel-kicker">${node.kind==='start'?'START HERE':node.kind==='gate'?`갈림길 ${map.areas.indexOf(requireArea(node))+1}-${node.section}`:`스테이지 ${map.areas.indexOf(requireArea(node))+1}-${node.sequence}`}</span><h2>${escape(node.title)}</h2><span class="status-badge ${complete?'status-complete':''}">${node.kind==='start'?'여기서 출발해요':complete?'클리어 완료':'도전 가능'}</span></div></div>
-    <p class="panel-description">${node.kind==='start'?'작은 배낭 하나와 호기심을 챙겼나요? 네 갈래 길 끝에 새로운 배움이 기다리고 있어요.':escape(node.description)}</p>
-    ${node.kind==='start'?`<div class="panel-section-title">어디로 떠나 볼까요?</div><div class="area-list">${map.areas.map((a,i)=>`<button class="area-choice" data-area="${a.id}"><span class="area-number" style="background:${a.light};color:${a.dark}">0${i+1}</span><span><strong>${escape(a.name)}</strong><small>${escape(a.fileName)} · ${a.pages}쪽</small></span>${icon('arrow')}</button>`).join('')}</div><div class="note-box">${icon('compass')}<p>난이도 갈림길에서 시작하세요.<br/>노드를 클리어하면 새로운 길이 열려요.</p></div>`:
-    `<div class="panel-section-title">이 영역의 구간별 난이도</div><div class="section-cards">${sectionCards}</div><p class="panel-fine">다음 갈림길에 도착하면 새로운 구간의 난이도를 고를 수 있어요.</p><div class="concept-box"><span>${node.kind==='gate'?'이번 구간에서 배울 내용':'출제 개념'}</span><p>${escape(node.kind==='gate'?area!.documentTitle:node.concepts.join(' · '))}</p><small>${escape(area!.fileName)}에서 준비한 학습 여정</small></div>${node.kind==='battle'?`<div class="monster-heading">기다리는 몬스터 <b>3마리</b> · 1마리 = 1문제</div><div class="monsters"><div><span class="monster monster-book">▣<i>⌣</i></span><small>개념 지킴이</small></div><div><span class="monster monster-star">✦<i>⌣</i></span><small>별빛 퀴즈</small></div><div><span class="monster monster-bunny">♧<i>⌣</i></span><small>호기심 토끼</small></div></div>`:''}`}
-    <button id="node-action" class="button button-primary" ${busy||map.session.status!=='active'?'disabled':''}>${icon(node.kind==='start'?'compass':complete?'check':node.kind==='gate'?'flag':'arrow')}${node.kind==='start'?'첫 번째 길 찾아보기':complete?'현재 위치로 이동':node.kind==='gate'?'난이도 고르기':'전투 미리보기'}</button><div class="panel-bottom-note">${node.kind==='start'?'서두르지 않아도 괜찮아요. 나만의 속도로.':complete?'완료한 노드는 다시 전투하지 않고 지나갈 수 있어요.':difficulty?`현재 구간 난이도 · ${difficultyNames[difficulty]}`:'나에게 맞는 난이도로 모험을 시작해요.'}</div>`;
-  $('#close-panel').onclick = () => { panelOpen=false; renderPanel(); };
-  $('#node-action').onclick = handleNodeAction;
-  document.querySelectorAll<HTMLButtonElement>('[data-area]').forEach(button => button.onclick = () => selectNode(`${button.dataset.area}-0`,true));
-}
-
-function render({ animateSelection = false } = {}) {
-  const activeArea = areaFor(nodeById(selectedId));
-  const source = activeArea || map.areas[0];
-  $('#source-file').innerHTML = `${escape(source.fileName)} <span>· ${source.pages}쪽</span>`;
-  $('#map-title').textContent = activeArea ? `${activeArea.documentTitle} 탐험 지도` : `${source.documentTitle} 외 ${map.areas.length-1}개 자료`;
-  $('#map-title').title = $('#map-title').textContent;
-  $('#source-button').setAttribute('aria-label', `${$('#map-title').textContent}. 학습 자료 전체 보기`);
-  $('#hp-value').innerHTML = `${map.player.hp} <span>/ ${map.player.maxHp}</span>`;
-  $('#hp-fill').style.width = `${Math.max(0,Math.min(100,map.player.hp/map.player.maxHp*100))}%`;
-  $('#recovery-count').textContent = `×${map.inventory.recovery}`;
-  $('#pass-count').textContent = `×${map.inventory.pass}`;
-  const {completed,total} = map.progress, percent = Math.round(completed/total*100);
-  $('#progress-label').textContent = `${completed}/${total} 클리어`;
-  $('#progress-percent').textContent = `${percent}%`;
-  $('#progress-fill').style.width = `${percent}%`;
-  $('#progress-caption').textContent = `남은 전투 ${total-completed}곳`;
-  $('#fog-caption').textContent = map.session.discovered.length < map.nodes.length ? '안개 낀 곳 있음' : '모든 길 발견';
-  $('#available-count').textContent = String(getAvailable().length);
-  const current=nodeById(map.session.currentNodeId);
-  $('#position-label').textContent = `${current.kind==='start'?'중앙':requireArea(current).name} · ${current.title}`;
-  $('#paths').innerHTML = renderPaths(map);
-  const animateFog = previousDiscovery.size > 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
-  $('#fog-holes').innerHTML = map.nodes.filter(n=>map.session.discovered.includes(n.id)).map(n=>{
-    const radius = n.kind==='start'?258:158;
-    return `<circle cx="${n.x}" cy="${n.y}" r="${radius}">${animateFog&&!previousDiscovery.has(n.id)?`<animate attributeName="r" from="25" to="${radius}" dur=".7s" fill="freeze"/>`:''}</circle>`;
-  }).join('');
-  previousDiscovery = new Set(map.session.discovered);
-  renderNodes(animateSelection); renderPanel(); renderMinimap();
-}
-
-async function perform(action: () => Promise<MapSnapshot>, message?: string) {
-  if (busy) return;
-  busy=true;
-  $('#node-action')?.setAttribute('disabled','');
-  dialog.querySelectorAll<HTMLButtonElement>('button[data-mutation]').forEach(button=>button.disabled=true);
-  try { map=await action(); render(); if(message) toast(message); return true; }
-  catch(error) { toast(error instanceof Error ? error.message : '지도를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'); return false; }
-  finally { busy=false; if(map) renderPanel(); dialog.querySelectorAll<HTMLButtonElement>('button[data-mutation]').forEach(button=>button.disabled=false); }
-}
-
-async function selectNode(id: string, focus=false) {
-  if(busy) return;
-  if(await perform(()=>mapService.moveTo(id))) {
-    selectedId=id;panelOpen=true;render({ animateSelection: true });
-    if(focus) focusNode(nodeById(id));
-  }
-}
-
-function showDialog(title: string, content: string, cls='') {
-  if(dialog.open) dialog.close();
-  dialog.className=cls;
-  dialog.innerHTML=`<button class="dialog-close icon-button" aria-label="창 닫기">${icon('close')}</button><div class="dialog-eyebrow">QUESTUDY · EXPLORATION</div><h2 id="dialog-title">${title}</h2>${content}`;
-  $<HTMLButtonElement>('#dialog .dialog-close').onclick=()=>dialog.close();
+function showExplorationResult(preview = false) {
+  const dialog = element<HTMLDialogElement>('exploration-result');
+  if (dialog.open) return;
+  const duration = elapsedMs + (clockStarted === null ? 0 : performance.now() - clockStarted);
+  dialog.innerHTML = explorationResultMarkup([...questionRecords.values()], duration, passedNodes, preview);
+  dialog.querySelectorAll<HTMLButtonElement>('[data-close-result]').forEach(button => {
+    button.onclick = () => dialog.close();
+  });
+  const restart = dialog.querySelector<HTMLButtonElement>('#restart-exploration');
+  if (restart) restart.onclick = () => {
+    dialog.close();
+    nodes.forEach((node, index) => { node.state = initialNodeStates[index]; });
+    Object.assign(inventory, { potion: 2, pass: 1 });
+    playerHp = 8;
+    passArmed = false;
+    passedNodes = 0;
+    questionRecords.clear();
+    elapsedMs = 0;
+    clockStarted = performance.now();
+    selectedId = 'n12';
+    Object.assign(camera, { x: 0, y: -8, zoom: 1 });
+    saveProgress();
+    render();
+  };
   dialog.showModal();
 }
-dialog.addEventListener('click', e => { if(e.target===dialog) { const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) dialog.close(); } });
 
-function handleNodeAction() {
-  const node=nodeById(selectedId);
-  if(node.kind==='start') { findNext();return; }
-  if(map.session.completed.includes(node.id)) { focusNode(node);return; }
-  if(node.kind==='gate') {
-    showDialog('이번 영역을 어떤 난이도로 탐험할까요?',`<svg class="difficulty-heading-art" viewBox="0 0 100 94" aria-hidden="true"><use href="#gate"/></svg><p class="difficulty-intro">고른 난이도로 이번 구간의 전투가 이어져요. 다음 갈림길에서 다시 고를 수 있어요.</p><fieldset class="difficulty-options"><legend class="visually-hidden">이번 구간 난이도 선택</legend>${renderDifficultyCards()}</fieldset><p class="difficulty-rule">문제의 사고 수준이 달라지며, 몬스터 수는 같아요.</p><div class="difficulty-actions"><button class="button button-paper" id="cancel-difficulty" data-mutation>← 탐험 지도로 돌아가기</button><p id="difficulty-summary" aria-live="polite">현재 선택한 난이도: <strong>중 · 비교 및 관계 이해</strong></p><button class="button button-primary" id="confirm-difficulty" data-mutation>선택한 난이도로 구간 시작하기 ${icon('arrow')}</button></div>`,'difficulty-dialog');
-    $('#dialog .dialog-eyebrow').textContent=`제${map.areas.indexOf(requireArea(node))+1}영역 · ${requireArea(node).name} · ${node.section}구간`;
-    const options=$<HTMLFieldSetElement>('#dialog .difficulty-options');
-    const selectedDifficulty=()=> $<HTMLInputElement>('#dialog input[name="difficulty"]:checked').value as Difficulty;
-    options.addEventListener('change',()=>{
-      const selected=difficultyOptions.find(option=>option.id===selectedDifficulty())!;
-      $('#difficulty-summary strong').textContent=`${selected.level} · ${selected.title}`;
-    });
-    $('#cancel-difficulty').onclick=()=>dialog.close();
-    $('#confirm-difficulty').onclick=async()=>{
-      if(busy) return;
-      const value=selectedDifficulty();
-      options.disabled=true;
-      const success=await perform(()=>mapService.chooseDifficulty(node.id,value),'난이도를 골랐어요. 새로운 길이 열렸습니다!');
-      options.disabled=false;
-      if(success) dialog.close();
+function element<T extends Element = HTMLElement>(id: string) {
+  return document.getElementById(id) as unknown as T;
+}
+
+const viewport = element('map-scroll');
+const map = element<SVGSVGElement>('map');
+const minimap = element<SVGSVGElement>('minimap');
+const nodeLayer = element<SVGGElement>('map-nodes');
+const lockedNodeLayer = element<SVGGElement>('locked-nodes');
+const camera = { x: 0, y: -8, zoom: 1 };
+const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
+
+function view() {
+  const width = Math.max(1, viewport.clientWidth);
+  const height = Math.max(1, viewport.clientHeight);
+  const scale = Math.min(width / (width < 620 ? 515 : 870), height / 550) * camera.zoom;
+  return { width: width / scale, height: height / scale, scale };
+}
+
+function updateCamera() {
+  const { width, height } = view();
+  camera.x = clamp(camera.x, bounds.x + width * .22, bounds.right - width * .22);
+  camera.y = clamp(camera.y, bounds.y + height * .22, bounds.bottom - height * .22);
+  const x = camera.x - width / 2;
+  const y = camera.y - height / 2;
+  map.setAttribute('viewBox', [x, y, width, height].join(' '));
+  minimap.querySelector('rect')?.setAttribute('x', String(x));
+  minimap.querySelector('rect')?.setAttribute('y', String(y));
+  minimap.querySelector('rect')?.setAttribute('width', String(width));
+  minimap.querySelector('rect')?.setAttribute('height', String(height));
+}
+
+function zoom(factor: number, anchorX = 0, anchorY = 0) {
+  const before = view().scale;
+  camera.zoom = clamp(camera.zoom * factor, .7, 2.6);
+  const after = view().scale;
+  camera.x += anchorX * (1 / before - 1 / after);
+  camera.y += anchorY * (1 / before - 1 / after);
+  updateCamera();
+}
+
+function path(from: StageNode, to: StageNode) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  return `M${from.x} ${from.y} Q${from.x + dx * .51 - dy * .11} ${from.y + dy * .51 + dx * .11} ${to.x} ${to.y}`;
+}
+
+function routeMarkup() {
+  return edges.filter(([from, to]) => from.state !== 'locked' && to.state !== 'locked')
+    .map(([from, to]) => `<path class="route" d="${path(from, to)}" stroke="${colors[to.color]}"/>`).join('');
+}
+
+function partialPath(from: StageNode, to: StageNode, amount = .48) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const controlX = from.x + dx * .51 - dy * .11;
+  const controlY = from.y + dy * .51 + dx * .11;
+  const midControlX = from.x + (controlX - from.x) * amount;
+  const midControlY = from.y + (controlY - from.y) * amount;
+  const endX = (1 - amount) ** 2 * from.x + 2 * (1 - amount) * amount * controlX + amount ** 2 * to.x;
+  const endY = (1 - amount) ** 2 * from.y + 2 * (1 - amount) * amount * controlY + amount ** 2 * to.y;
+  return `M${from.x} ${from.y} Q${midControlX} ${midControlY} ${endX} ${endY}`;
+}
+
+function frontierRouteMarkup() {
+  return edges.filter(([from, to]) => from.state !== 'locked' && to.state === 'locked')
+    .map(([from, to]) => `<path class="route frontier-route" d="${partialPath(from, to)}" stroke="${colors[to.color]}"/>`).join('');
+}
+
+function minimapMarkup() {
+  const visibleIds = new Set(nodes.filter(node => node.state !== 'locked').map(node => node.id));
+  const routes = edges
+    .filter(([from, to]) => visibleIds.has(from.id) && visibleIds.has(to.id))
+    .map(([from, to]) => `<path class="route" d="${path(from, to)}" stroke="${colors[to.color]}"/>`).join('');
+  const markers = nodes.filter(node => visibleIds.has(node.id)).map(node =>
+    `<circle cx="${node.x}" cy="${node.y}" r="${node.id === selectedId ? 24 : 14}" fill="${node.id === selectedId ? '#c95748' : node.state === 'clear' ? '#2f6864' : '#e1b64c'}"/>`
+  ).join('');
+  return routes + markers + '<rect class="mini-view"/>';
+}
+
+function renderTerrain() {
+  const suppliedTerrain = mapImage('terrain.webp', bounds.x, bounds.y, worldWidth, worldHeight);
+  const isClearOfNodes = (x: number, y: number, radius: number) => nodes.every(node => Math.hypot(node.x - x, node.y - y) > radius);
+  const trees = (x: number, y: number, scale = 1, warm = false) => `<g class="paper-forest" transform="translate(${x} ${y}) scale(${scale})" aria-hidden="true">
+    <g transform="translate(-27 2) rotate(-3)"><path d="M0-44-22-8h13l-17 26h20v15h12V18h20L9-8h13z" fill="${warm ? '#6f9b64' : '#4e8a60'}"/><path d="M0-44v62" stroke="#315c45" stroke-width="2" opacity=".42"/></g>
+    <g transform="translate(18 8) rotate(3)"><path d="M0-39-19-6h11l-15 24h17v14H6V18h18L8-6h11z" fill="#39795a"/><path d="M0-39v57" stroke="#244d3a" stroke-width="2" opacity=".38"/></g>
+    <g transform="translate(42 19)"><path d="M0-31c-18 0-23 14-16 23-10 9-3 24 12 22 8 10 27 4 25-10 11-9 2-27-10-25C9-28 5-31 0-31z" fill="${warm ? '#75a263' : '#5a9869'}"/><path d="M2 6v27" stroke="#6b5a3a" stroke-width="5"/></g>
+    <path d="M-44 34q37 9 93 1" fill="none" stroke="#6b8858" stroke-width="4" opacity=".28"/>
+  </g>`;
+  const mountain = (x: number, y: number, scale = 1) => `<g class="paper-mountain" transform="translate(${x} ${y}) scale(${scale})" aria-hidden="true">
+    <path d="M-72 36-27-34 3 10 31-53 79 36z" fill="#9aab92" stroke="#71836e" stroke-width="2"/>
+    <path d="M-27-34-45-5-31-11-20 1-9-7 3 10z" fill="#f4f0dc"/>
+    <path d="M31-53 10-13 26-22 37-10 48-19 79 36z" fill="#e9ead8"/>
+    <path d="M-72 36q44-10 151 0" fill="none" stroke="#687b63" stroke-width="5" opacity=".3"/>
+  </g>`;
+  const cottage = (x: number, y: number, scale = 1) => `<g class="paper-cottage" transform="translate(${x} ${y}) scale(${scale})" aria-hidden="true">
+    <path d="M-32-5 0-32 34-5v38h-66z" fill="#f2ddb0" stroke="#987856" stroke-width="2"/>
+    <path d="M-41-4 0-41 43-4 32 2 0-27-31 2z" fill="#b45f49" stroke="#82473c" stroke-width="2"/>
+    <rect x="-9" y="10" width="18" height="23" rx="2" fill="#7d5b43"/><rect x="16" y="7" width="10" height="11" fill="#b9d5ce" stroke="#6f8b83"/>
+    <path d="M-48 34q49 8 96 0" fill="none" stroke="#789168" stroke-width="5" opacity=".34"/>
+  </g>`;
+  const groundDetail = (x: number, y: number, variant: number) => {
+    const art = [
+      '<g><path d="M-21 11Q-24-5-10-7-3-23 9-9 25-10 22 8 9 18-21 11z" fill="#789e68"/><path d="M-12 8Q-9-7-2-12M1 11Q4-7 11-11" stroke="#507750" stroke-width="2" fill="none"/></g>',
+      '<g><path d="M-22 10-13-9 5-13 18 2 14 12-5 15z" fill="#a9a58e" stroke="#807d6c"/><path d="m-13-8 8 8 10-12M-5 14 3 1 17 2" stroke="#d7d2b8" fill="none" opacity=".7"/></g>',
+      '<g><path d="M0 13V-8M-14 11-8-5M14 12 9-3" stroke="#678c5c" stroke-width="2"/><circle cx="0" cy="-11" r="5" fill="#e3a895"/><circle cx="-9" cy="-8" r="4" fill="#e8ce6c"/><circle cx="10" cy="-6" r="4" fill="#bfa8d6"/></g>',
+      '<g><path d="M-2 17V-16" stroke="#795f3e" stroke-width="4"/><path d="M-22-16H21L14-5h-36z" fill="#e8d49f" stroke="#94754c"/><path d="M-12-11h20" stroke="#a57452" stroke-width="2"/></g>',
+      '<g><path d="M-24 9q21-11 48 0" stroke="#718960" stroke-width="3" fill="none"/><path d="M-17 7-8-9 0 7 8-13 18 7" fill="#93aa75" stroke="#637b59"/></g>',
+    ][variant % 5];
+    return `<g class="ground-detail" transform="translate(${x} ${y}) rotate(${variant % 2 ? 4 : -3})" aria-hidden="true">${art}</g>`;
+  };
+  const mapMonster = (x: number, y: number, row: number) => `<g class="map-monster-decoration" transform="translate(${x} ${y})" aria-hidden="true">
+    <ellipse cx="0" cy="11" rx="14" ry="3.5" fill="#43534335"/>
+    ${monsterSprite(row, 0, 'map-monster-sprite', { x: -25.5, y: -24.75, scale: .3 })}
+  </g>`;
+  const forestCandidates: Array<[number, number, number, boolean]> = [
+    [-590, -270, .84, false], [-565, 36, .7, true], [-505, 315, .76, false], [-310, 395, .72, true],
+    [6, 420, .7, false], [350, 385, .76, true], [535, 245, .76, false], [575, -35, .7, true], [500, -310, .82, false], [175, -405, .7, true],
+  ];
+  const forests = forestCandidates.filter(([x, y, scale]) => isClearOfNodes(x, y, 74 * scale)).map(([x, y, scale, warm]) => trees(x, y, scale, warm)).join('');
+  const mountains = [[-620, -70, .78], [-400, -390, .82], [390, -400, .7], [610, 105, .78], [470, 390, .66]]
+    .filter(([x, y, scale]) => isClearOfNodes(x, y, 96 * scale)).map(([x, y, scale]) => mountain(x, y, scale)).join('');
+  const cottages = [[-525, 180, .66], [-145, 405, .62], [505, -185, .64], [590, 330, .6]]
+    .filter(([x, y, scale]) => isClearOfNodes(x, y, 76 * scale)).map(([x, y, scale]) => cottage(x, y, scale)).join('');
+  const detailCandidates: Array<[number, number]> = [
+    [-470,-210],[-360,-245],[-260,-315],[-155,-335],[-55,-365],[70,-345],[285,-325],[390,-300],
+    [-505,-115],[-415,-65],[-250,-30],[-145,-105],[-55,-50],[75,-35],[225,5],[345,25],[455,-70],
+    [-475,70],[-360,135],[-255,80],[-145,55],[-55,125],[120,145],[235,90],[350,125],[475,75],
+    [-455,245],[-345,290],[-235,225],[-145,175],[-115,330],[10,345],[185,245],[250,355],[390,275],
+  ];
+  const groundDetails = detailCandidates.filter(([x, y]) => isClearOfNodes(x, y, 47)).map(([x, y], index) => groundDetail(x, y, index)).join('');
+  const mapMonsters = [[-236, 63, 0], [-250, -320, 4], [292, 296, 6], [430, -260, 5], [410, 105, 2]]
+    .filter(([x, y]) => isClearOfNodes(x, y, 66)).map(([x, y, row]) => mapMonster(x, y, row)).join('');
+  element('terrain').innerHTML = `<defs>
+    <filter id="watercolor-map" x="-15%" y="-15%" width="130%" height="130%"><feTurbulence type="fractalNoise" baseFrequency=".008 .014" numOctaves="3" seed="18" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="13"/><feGaussianBlur stdDeviation=".35"/></filter>
+    <filter id="paper-grain"><feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="4" seed="8" result="grain"/><feColorMatrix in="grain" values=".7 0 0 0 .2 0 .7 0 0 .2 0 0 .7 0 .2 0 0 0 .16 0"/></filter>
+    <pattern id="paper-fibres" width="94" height="94" patternUnits="userSpaceOnUse"><path d="M8 17q18-9 35 2M55 66q12 7 30-2M16 78q17 6 28-4" fill="none" stroke="#768a6640" stroke-width=".7"/><circle cx="71" cy="21" r="1" fill="#8c987140"/></pattern>
+    <linearGradient id="map-wash" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f4efdc"/><stop offset=".38" stop-color="#e9efdc"/><stop offset=".7" stop-color="#f1ead7"/><stop offset="1" stop-color="#dfe9d6"/></linearGradient>
+  </defs>${suppliedTerrain || `<rect x="${bounds.x}" y="${bounds.y}" width="${worldWidth}" height="${worldHeight}" fill="url(#map-wash)"/>
+    <g filter="url(#watercolor-map)" opacity=".72">
+      <path d="M${bounds.x - 30} ${bounds.y + 80}C-410-330-245-185-92-260S195-335 430-210L${bounds.right + 30} ${bounds.y - 30}V82C294 29 190 105 44 69S-233 58-391 132S-590 80 ${bounds.x - 30} 45z" fill="#dbe9cf"/>
+      <path d="M${bounds.x - 30} 44C-437-12-323 195-144 157S103 72 250 152S394 258 ${bounds.right + 30} 201V${bounds.bottom + 20}H${bounds.x - 30}z" fill="#eee8d3"/>
+      <path d="M-520 193C-367 112-282 252-134 218S78 156 211 221 378 293 487 258" fill="none" stroke="#cadcbf" stroke-width="86" opacity=".35"/>
+      <path d="M-480-181C-318-98-191-167-43-115S208-71 381-156" fill="none" stroke="#f4f0d6" stroke-width="59" opacity=".38"/>
+    </g><rect x="${bounds.x}" y="${bounds.y}" width="${worldWidth}" height="${worldHeight}" fill="url(#paper-fibres)"/><rect x="${bounds.x}" y="${bounds.y}" width="${worldWidth}" height="${worldHeight}" filter="url(#paper-grain)" opacity=".18"/>`}
+    <g class="paper-river" aria-hidden="true" filter="url(#watercolor-map)">
+      <path d="M600 ${bounds.y - 20}C520-315 645-185 574-52S654 197 565 330 601 462 530 ${bounds.bottom + 35}" fill="none" stroke="#b7dce1" stroke-width="62" opacity=".78"/>
+      <path d="M600 ${bounds.y - 20}C520-315 645-185 574-52S654 197 565 330 601 462 530 ${bounds.bottom + 35}" fill="none" stroke="#edf5e9" stroke-width="5" stroke-dasharray="18 27" opacity=".7"/>
+    </g>
+    ${mountains}${forests}${cottages}${groundDetails}${mapMonsters}
+    <g class="map-grass" opacity=".58" fill="none" stroke="#79996e" stroke-width="2" stroke-linecap="round">
+      <path d="M-90-174q-2-14-8-21m8 21q4-15 11-22m-11 22q-14-10-18-8M118 42q0-12-7-18m7 18q5-13 12-17M-318 62q-2-12-10-17m10 17q5-15 11-19M214-91q-1-13-8-19m8 19q7-14 13-17"/>
+    </g>`;
+}
+
+function paperCloud(x: number, y: number, width: number, tone: 'ivory' | 'blue' | 'lilac', opacity = 1) {
+  const imageName = tone === 'blue' ? 'cloud-blue.png' : tone === 'lilac' ? 'cloud-lilac.png' : 'cloud-ivory.png';
+  const asset = mapImage(imageName, x, y, width, width * .56);
+  if (asset) return asset;
+  const palette = tone === 'blue' ? ['#d9eaf0', '#c9e0e9', '#edf3ec'] : tone === 'lilac' ? ['#e7e2ef', '#d9d7e8', '#f1eee8'] : ['#f3f0e3', '#e9e6da', '#faf7ea'];
+  const height = width * .56;
+  return `<g class="paper-cloud tone-${tone}" transform="translate(${x} ${y})" opacity="${opacity}">
+    <path d="M0 ${height * .62}Q${width * .05} ${height * .34} ${width * .22} ${height * .38}Q${width * .3} ${height * .08} ${width * .48} ${height * .27}Q${width * .66} ${height * .02} ${width * .75} ${height * .36}Q${width * .94} ${height * .29} ${width} ${height * .62}L${width * .94} ${height * .88}Q${width * .77} ${height} ${width * .63} ${height * .87}Q${width * .42} ${height * 1.04} ${width * .29} ${height * .86}Q${width * .1} ${height * .97} 0 ${height * .72}z" fill="${palette[1]}" filter="drop-shadow(2px 5px 3px #58606b2b)"/>
+    <path d="M${width * .05} ${height * .53}Q${width * .15} ${height * .3} ${width * .28} ${height * .42}Q${width * .4} ${height * .13} ${width * .57} ${height * .38}Q${width * .76} ${height * .2} ${width * .9} ${height * .52}L${width * .96} ${height * .7}Q${width * .75} ${height * .87} ${width * .58} ${height * .72}Q${width * .35} ${height * .9} ${width * .2} ${height * .7}Q${width * .1} ${height * .78} ${width * .05} ${height * .53}z" fill="${palette[0]}"/>
+    <path d="M${width * .12} ${height * .57}Q${width * .26} ${height * .42} ${width * .39} ${height * .57}Q${width * .55} ${height * .35} ${width * .72} ${height * .55}Q${width * .86} ${height * .48} ${width * .92} ${height * .67}Q${width * .77} ${height * .82} ${width * .58} ${height * .71}Q${width * .39} ${height * .86} ${width * .24} ${height * .7}Q${width * .15} ${height * .75} ${width * .12} ${height * .57}z" fill="${palette[2]}"/>
+  </g>`;
+}
+
+function renderFog() {
+  const fog = element<SVGGElement>('fog');
+  const signature = nodes.map(node => `${node.id}:${node.state}`).join('|');
+  if (fog.dataset.signature === signature) return;
+  fog.dataset.signature = signature;
+  const visible = nodes.filter(node => node.state !== 'locked');
+  const cleared = visible.filter(node => node.state === 'clear');
+  const available = visible.filter(node => node.state !== 'clear');
+  const clearedTerminals = cleared.filter(node => node.children.length === 0);
+  const locked = nodes.filter(node => node.state === 'locked');
+  const visibleIds = new Set(visible.map(node => node.id));
+  const corridors = edges.filter(([from, to]) => visibleIds.has(from.id) && visibleIds.has(to.id));
+  const banks: Array<[number, number, number, 'ivory' | 'blue' | 'lilac']> = [];
+  for (let y = bounds.y - 80, row = 0; y < bounds.bottom + 80; y += 76, row++) {
+    for (let x = bounds.x - 100, column = 0; x < bounds.right + 80; x += 142, column++) {
+      const tones = ['ivory', 'blue', 'lilac'] as const;
+      banks.push([x + (row % 2) * 54, y + ((column * 17 + row * 11) % 23), 205 + ((row + column) % 3) * 28, tones[(row + column) % 3]]);
+    }
+  }
+  fog.innerHTML = `<defs>
+    <filter id="fog-hole-soft" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="fog-drift" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency=".011 .025" numOctaves="2" seed="31" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="16"/></filter>
+    <mask id="fog-visibility-mask" maskUnits="userSpaceOnUse" x="${bounds.x - 120}" y="${bounds.y - 120}" width="${worldWidth + 240}" height="${worldHeight + 240}">
+      <rect x="${bounds.x - 120}" y="${bounds.y - 120}" width="${worldWidth + 240}" height="${worldHeight + 240}" fill="white"/>
+      <g fill="none" stroke="black" stroke-linecap="round" filter="url(#fog-hole-soft)">
+        ${corridors.map(([from, to]) => `<path d="${path(from, to)}" stroke-width="52"/>`).join('')}
+        ${clearedTerminals.map(node => {
+          const length = Math.max(1, Math.hypot(node.x, node.y));
+          const endX = node.x + node.x / length * 430;
+          const endY = node.y + node.y / length * 430;
+          return `<path d="M${node.x} ${node.y}L${endX} ${endY}" stroke-width="235"/>`;
+        }).join('')}
+      </g>
+      <g fill="black" filter="url(#fog-hole-soft)">
+        ${cleared.map(node => `<ellipse cx="${node.x}" cy="${node.y}" rx="108" ry="88"/>`).join('')}
+        ${available.map(node => `<ellipse cx="${node.x}" cy="${node.y}" rx="62" ry="51"/>`).join('')}
+      </g>
+      <g fill="black">
+        ${cleared.map(node => `<ellipse cx="${node.x}" cy="${node.y}" rx="77" ry="60"/>`).join('')}
+        ${available.map(node => `<ellipse cx="${node.x}" cy="${node.y}" rx="49" ry="37"/>`).join('')}
+      </g>
+    </mask>
+  </defs>
+  <g class="fog-blanket" mask="url(#fog-visibility-mask)">
+    <rect x="${bounds.x - 120}" y="${bounds.y - 120}" width="${worldWidth + 240}" height="${worldHeight + 240}" fill="#eef0ea" opacity="1"/>
+    <g filter="url(#fog-drift)">${banks.map(([x, y, width, tone], index) => paperCloud(x, y, width, tone, .78 + index % 3 * .07)).join('')}</g>
+    <rect x="${bounds.x - 120}" y="${bounds.y - 120}" width="${worldWidth + 240}" height="${worldHeight + 240}" fill="url(#paper-fibres)" opacity=".45"/>
+  </g>
+  <g class="locked-fog-caps">${locked.map((node, index) => paperCloud(node.x - 105, node.y - 61, 210, (['ivory', 'blue', 'lilac'] as const)[index % 3], 1)).join('')}</g>`;
+}
+
+function renderNodes() {
+  const rendered = nodes.map(node => {
+    const selected = node.id === selectedId;
+    const start = node.id === 'n1';
+    const locked = node.state === 'locked';
+    const asset = art('node-' + node.state + '.png');
+    const selection = selected && (mapImage('pencil-ring.png', -42, -30, 84, 60) || `
+      <g class="pencil-ring" transform="scale(1.38)" filter="url(#pencil-tooth)" aria-hidden="true">
+        <path stroke-width="2.4" d="M16 12C3 17-22 17-26 7C-34-3-17-13 0-13C15-14 28-8 28 0C28 6 23 9 18 11"/>
+        <path stroke-width="1.3" opacity=".64" d="M-21-9C-7-15 11-15 22-10C35-3 31 7 17 13C7 17-13 17-21 13"/>
+        <path stroke-width=".8" opacity=".72" d="M-29 1Q-31 6-26 9M-12 17Q-2 18 8 16"/>
+      </g>`);
+    const label = start ? '' : `<text class="node-caption${selected ? ' caption-visible' : ''}" text-anchor="middle" y="32">${node.title}</text>`;
+    const tagWidth = node.file ? node.file.length * 11 + 25 : 0;
+    const chapter = node.file && !start ? `<g class="chapter-tag" transform="translate(${-tagWidth / 2} -40) rotate(${node.color === 'purple' ? 2 : -2})" style="--route-color:${colors[node.color]}">
+      <rect width="${tagWidth}" height="19"/><circle cx="8" cy="9.5" r="3"/>
+      <text x="16" y="13.2">${node.file}</text>
+    </g>` : '';
+    const markup = `<g class="stage-node state-${node.state}${start ? ' start-node' : ''}" ${locked ? `data-locked-node="${node.id}" aria-hidden="true"` : `data-node="${node.id}" role="button" tabindex="0" aria-pressed="${selected}" aria-label="${node.title} · ${states[node.state]}"`}
+      transform="translate(${node.x} ${node.y})">
+      <title>${node.title} · ${node.pageStart}–${node.pageEnd}쪽</title><rect class="node-hit" x="-35" y="-28" width="70" height="62" rx="10"/>
+      <g class="node-platform" transform="scale(${start ? 1.52 : 1.28})">
+        ${asset ? mapImage('node-' + node.state + '.png', -24, -18, 48, 36) : '<ellipse class="node-ground-shadow" cx="2" cy="11" rx="21" ry="5"/><path class="node-bottom-rim" d="M-20 2v3c2 6 10 9 20 9s18-3 20-9V2c-4 6-11 8-20 8s-16-2-20-8z"/><path class="node-side" d="M-20-5V4c2 6 10 9 20 9s18-3 20-9v-9C16 2 10 6 0 6S-17 2-20-5z"/><path class="node-surface" d="M-20-6C-17-15 15-15 20-6 23 3 14 8 0 8S-23 3-20-6z"/><path class="node-inner-ring" d="M-15-5C-12-11 11-11 15-5 17 1 10 4 0 4S-17 1-15-5z"/>'}
+        ${node.state === 'locked' ? '<path class="node-lock" d="M-2-1v-2a2 2 0 0 1 4 0v2 M-3-1h6v5h-6z"/>' : ''}
+      </g>
+      ${start ? '<g class="start-beacon" aria-hidden="true"><path d="M0-3V-40"/><path class="start-flag" d="M1-39q14 2 20 9-10 7-20 4z"/></g>' : ''}
+      ${selection || ''}
+      ${chapter}${label}</g>`;
+    return { locked, markup };
+  });
+  lockedNodeLayer.innerHTML = rendered.filter(node => node.locked).map(node => node.markup).join('');
+  nodeLayer.innerHTML = rendered.filter(node => !node.locked).map(node => node.markup).join('');
+}
+
+function renderCard() {
+  const node = byId.get(selectedId)!;
+  if (node.id === 'n1') {
+    element('battle-card').innerHTML = `
+      <div class="card-tabs"><span>출발 노드</span></div>
+      <h2>탐험의 시작점</h2>
+      <p class="card-file">데이터베이스 3장 · 중앙 야영지</p>
+      <div class="start-card-flag" aria-hidden="true"><i></i><b></b></div>
+      <dl><div><dt>상태</dt><dd>안전 지역 · 전투 없음</dd></div>
+      <div><dt>역할</dt><dd>모든 학습 경로가 시작되는 장소</dd></div></dl>
+      <p class="card-note">주변의 황금색 노드를 선택해 첫 전투를 시작하세요.</p>`;
+    return;
+  }
+  const unlocks = node.children.filter(id => byId.get(id)?.state === 'locked').length;
+  const encounter = monstersForNode(node.id);
+  const previewMonsters = encounter.slice(0, 2);
+  element('battle-card').innerHTML = `
+    <div class="card-tabs"><span>전투 노드</span><span>보통 난이도</span></div>
+    <h2>몬스터 ${encounter.length}마리가 기다려요</h2>
+    <p class="card-file">${node.title} · ${node.pageStart}–${node.pageEnd}쪽</p>
+    <div class="monster-board monster-count-${previewMonsters.length}">
+      ${previewMonsters.map(definition => `<div><span>${definition.name}</span>${monster(definition.kind)}</div>`).join('')}
+    </div>
+    <dl><div><dt>문제</dt><dd>${encounter.length}개 · 객관식</dd></div>
+    <div><dt>보상</dt><dd>${unlocks ? '클리어하면 길 ' + unlocks + '개 열기' : '학습 진행도 갱신'}</dd></div>
+    <div><dt>내 HP</dt><dd>${playerHp} / 10 · 지도 전체에서 이어져요</dd></div></dl>
+    <button class="battle-button" id="battle-button">${node.state === 'clear' ? '복습 전투' : '전투 시작'} <span aria-hidden="true">→</span></button>
+    <p class="card-note">몬스터를 모두 물리치거나 HP가 0이 될 때까지 싸워요.</p>`;
+  element('battle-button').addEventListener('click', startSelectedBattle);
+}
+
+function render() {
+  element('routes').innerHTML = routeMarkup();
+  renderNodes();
+  renderFog();
+  element('frontier-routes').innerHTML = frontierRouteMarkup();
+  renderCard();
+  const progress = nodes.filter(node => node.id !== 'n1' && node.state === 'clear').length;
+  const percent = Math.round(progress / total * 100);
+  element('progress-count').textContent = `${progress} / ${total}`;
+  element('progress-percent').textContent = `${percent}%`;
+  element('progress-fill').style.width = `${percent}%`;
+  element('end-button').textContent = progress === total ? '탐험 결과' : '탐험 종료';
+  renderHearts();
+  minimap.innerHTML = minimapMarkup();
+  updateCamera();
+}
+
+function heartMarkup(hp: number, maxHp: number) {
+  return Array.from({ length: Math.ceil(maxHp / 2) }, (_, index) => {
+    const remaining = hp - index * 2;
+    return `<i class="${remaining >= 2 ? 'full' : remaining === 1 ? 'half' : ''}" aria-hidden="true">♥</i>`;
+  }).join('');
+}
+
+function renderHearts() {
+  renderInventory(false);
+  const hearts = element('hearts');
+  hearts.innerHTML = heartMarkup(playerHp, 10);
+  hearts.setAttribute('aria-label', `체력 ${playerHp}/10`);
+  const label = hearts.nextElementSibling;
+  if (label) label.textContent = `${playerHp} / 10`;
+}
+
+function itemArt(kind: ItemKind) {
+  const drawing = kind === 'potion'
+    ? '<path d="M25 9h14v12l-4 4v5c24 7 19 27-3 27S5 37 29 30v-5l-4-4z" fill="#f5dfbf"/><path d="M25 23h14l-4 5v4c22 6 18 24-3 24S11 38 29 32v-4z" fill="#d65d52"/><path d="M32 47c-3-3-10-7-7-11 2-3 5-1 7 1 2-2 5-4 7-1 3 4-4 8-7 11Z" fill="#fff0db"/><rect x="25" y="8" width="14" height="7" rx="2" fill="#b78350"/>'
+    : '<path d="M6 16h52v10a6 6 0 0 0 0 12v10H6V38a6 6 0 0 0 0-12z" fill="#f5ca61" stroke="#cc923a" stroke-width="2"/><path d="M17 21h30v22H17z" fill="none" stroke="#b7792c" stroke-dasharray="2 2"/><path d="m32 23 3 6 7 1-5 4 1 7-6-4-6 4 1-7-5-4 7-1z" fill="#bb7b29"/>';
+  return `<svg class="item-art" viewBox="0 0 64 64" aria-hidden="true">${drawing}</svg>`;
+}
+
+function renderInventory(inBattle: boolean) {
+  const container = element(inBattle ? 'battle-items' : 'map-items');
+  container.innerHTML = `<button class="item-counter inventory-trigger${passArmed ? ' pass-armed' : ''}" type="button"
+    aria-label="아이템 가방 · 회복 물약 ${inventory.potion}개 · PASS ${inventory.pass}개${passArmed ? ' · PASS 예약됨' : ''}" aria-haspopup="dialog"
+    ${inBattle && (battleBusy || activeBattle?.status !== 'active') ? 'disabled' : ''}>
+    ${itemArt('potion')}<b>${inventory.potion}</b>${itemArt('pass')}<b>${inventory.pass}</b>${passArmed ? '<small class="pass-status">예약</small>' : ''}
+  </button>`;
+  container.querySelector('button')!.onclick = showInventory;
+}
+
+function showInventory() {
+  if (battleBusy) return;
+  const dialog = element<HTMLDialogElement>('inventory-dialog');
+  dialog.innerHTML = `<h2 id="inventory-title">아이템 가방</h2>
+    <p>현재 HP ${playerHp} / 10${passArmed ? ' · PASS 사용 예약 중' : ''}</p>
+    <div class="reward-options">${(['potion', 'pass'] as const).map(kind => {
+      const disabled = !inventory[kind] || (kind === 'potion' && playerHp >= 10);
+      const label = kind === 'potion' ? '바로 사용' : passArmed ? '예약 취소' : '다음 노드에 사용';
+      return `<button type="button" class="inventory-option" data-item="${kind}" ${kind === 'pass' ? `aria-pressed="${passArmed}"` : ''} ${disabled ? 'disabled' : ''}>
+        ${itemArt(kind)}<strong>${itemLabels[kind]} · ${inventory[kind]}개</strong><small>${itemDescriptions[kind]}</small>
+        <span>${!inventory[kind] ? '보유량 없음' : disabled ? 'HP가 가득 찼어요' : label}</span>
+      </button>`;
+    }).join('')}</div>
+    <form method="dialog"><button type="submit" autofocus>닫기</button></form>`;
+  dialog.querySelectorAll<HTMLButtonElement>('[data-item]').forEach(button => {
+    button.onclick = async () => {
+      if (battleBusy) return;
+      const kind = button.dataset.item;
+      let message: string;
+      if (kind === 'pass' && inventory.pass > 0) {
+        passArmed = !passArmed;
+        message = passArmed ? '다음에 선택하는 도전 가능 노드를 PASS해요.' : 'PASS 예약을 취소했어요.';
+      } else if (kind === 'potion' && inventory.potion > 0 && playerHp < 10) {
+        const previousHp = playerHp;
+        battleBusy = true;
+        try {
+          if (activeBattle) {
+            activeBattle = await battleService.useRecoveryPotion(activeBattle.id);
+            playerHp = activeBattle.playerHp;
+          } else {
+            playerHp = Math.min(10, playerHp + 3);
+          }
+          inventory.potion--;
+        } catch {
+          showToast('회복 물약을 사용하지 못했어요.');
+          return;
+        } finally { battleBusy = false; }
+        message = `HP가 ${playerHp - previousHp} 회복됐어요.`;
+      } else {
+        return;
+      }
+      saveProgress();
+      dialog.close();
+      if (activeBattle) renderBattle();
+      else render();
+      element(activeBattle ? 'battle-items' : 'map-items').querySelector('button')?.focus();
+      showToast(message);
     };
+  });
+  dialog.showModal();
+}
+
+function monsterFigureMarkup(entry: BattleMonster) {
+  const columns = { idle: 0, selected: 1, hit: 2, attack: 3, defeated: 4 } as const;
+  return monsterSprite(monsterDefinition(entry.kind).row, columns[entry.visualState], 'paper-monster battle-monster-sprite');
+}
+
+function renderBattle() {
+  if (!activeBattle) return;
+  const battle = activeBattle;
+  const result = battle.lastResult;
+  const resolved = result?.correct === true;
+  const remaining = battle.monsters.filter(entry => entry.currentHp > 0).length;
+  element('battle-title').textContent = `DB_03.pdf · 전투 중 · ${battle.nodeTitle}`;
+  element('battle-banner-title').textContent = `남은 몬스터 ${remaining} / ${battle.monsters.length}`;
+  const cleared = nodes.filter(node => node.id !== 'n1' && node.state === 'clear').length;
+  element('battle-progress').textContent = `${cleared} / ${total} · ${Math.round(cleared / total * 100)}%`;
+  element('battle-progress-fill').style.width = `${cleared / total * 100}%`;
+  element('battle-hearts').innerHTML = heartMarkup(battle.playerHp, battle.playerMaxHp);
+  element('battle-hp-text').textContent = `${battle.playerHp} / ${battle.playerMaxHp}`;
+  renderInventory(true);
+  const party = element('monster-party');
+  party.innerHTML = battle.monsters.map((entry, index) => {
+    const defeated = entry.currentHp <= 0;
+    const targeted = battle.selectedMonsterId === entry.id && !resolved;
+    return `<button class="monster-slot state-${entry.visualState}${targeted ? ' is-target' : ''}" data-monster="${entry.id}" ${defeated || battle.status !== 'active' || battleBusy || resolved ? 'disabled' : ''} aria-pressed="${targeted}" aria-label="${entry.name}${defeated ? ', 처치됨' : ', 선택'}">
+      <span class="monster-shadow"></span>${monsterFigureMarkup(entry.visualState === 'selected' && !targeted ? { ...entry, visualState: 'idle' } : entry)}
+      <strong>문제 ${index + 1} · ${entry.name}</strong>
+      ${entry.visualState === 'attack' && result?.damageTaken ? '<span class="damage-tag">−1</span>' : ''}
+    </button>`;
+  }).join('');
+  party.querySelectorAll<HTMLButtonElement>('[data-monster]').forEach(button => {
+    button.onclick = async () => {
+      if (!activeBattle || battleBusy) return;
+      battleBusy = true;
+      try {
+        activeBattle = await battleService.selectMonster(activeBattle.id, button.dataset.monster!);
+        selectedAnswer = null;
+      } catch (error) { showToast(error instanceof Error ? error.message : '몬스터를 선택하지 못했어요.'); }
+      finally { battleBusy = false; renderBattle(); }
+    };
+  });
+
+  const selected = battle.monsters.find(entry => entry.id === (resolved || battle.status === 'defeat' ? result?.monsterId : battle.selectedMonsterId));
+  const question = selected && battle.questions.find(entry => entry.id === selected.questionId);
+  const card = element('question-card');
+  if (!selected || !question) {
+    card.innerHTML = '<p class="battle-wait">전투 결과를 정리하고 있어요…</p>';
   } else {
-    showDialog('새로운 배움이 기다리고 있어요',`<div class="battle-preview">${art(node)}<div><span class="file-badge">${escape(requireArea(node).fileName)}</span><h3>${escape(node.title)}</h3><p>난이도 ${difficultyNames[map.session.difficulties[`${node.areaId}:${node.section}`]!]} · 몬스터 3마리</p></div></div><div class="mock-notice"><strong>목 데이터 전투 미리보기</strong><p>실제 문제 풀이와 보상은 백엔드 연결 후 제공됩니다. 아래 버튼은 노드 완료 응답을 가정해 진행도와 구름 해제를 미리 확인합니다. HP와 아이템은 바뀌지 않아요.</p></div><button class="button button-primary" id="complete-battle" data-mutation>${icon('check')}목 전투 완료하고 길 열기</button>`);
-    $('#complete-battle').onclick=async()=>{
-      if(await perform(()=>mapService.completeBattle(node.id),'클리어! 구름 너머 새로운 길을 발견했어요.')) dialog.close();
-    };
+    const heading = `<div class="question-heading"><span>문제 ${battle.monsters.indexOf(selected) + 1} · ${selected.name}</span><strong>${resolved ? '정답' : '객관식'}</strong></div>`;
+    if (resolved && result) {
+      card.innerHTML = `${heading}<h2 class="correct-title">정답! ${question.choices[result.correctAnswer]}</h2>
+        <p class="answered-question">${question.content}</p>
+        <div class="answer-feedback correct"><strong>해설</strong><span>${result.explanation}</span><small>${result.source}</small></div>
+        <div class="question-actions"><button class="submit-answer" id="next-monster" ${battleBusy ? 'disabled' : ''}>${remaining ? '다음 몬스터로 →' : '전투 결과 보기 →'}</button></div>`;
+      element('next-monster').onclick = async () => {
+        if (battleBusy) return;
+        if (!battle.selectedMonsterId) return renderBattleResult();
+        battleBusy = true;
+        try {
+          activeBattle = await battleService.selectMonster(battle.id, battle.selectedMonsterId);
+        } catch (error) {
+          showToast(error instanceof Error ? error.message : '다음 문제를 열지 못했어요.');
+        } finally { battleBusy = false; renderBattle(); }
+      };
+      return;
+    }
+    card.innerHTML = `${heading}
+      <h2>${question.content}</h2>
+      <div class="answer-grid">${question.choices.map((choice, index) => `<button class="answer-option${selectedAnswer === index ? ' selected' : ''}${result?.selectedAnswer === index ? ' wrong-choice' : ''}" data-answer="${index}" aria-pressed="${selectedAnswer === index}" ${battleBusy || battle.status !== 'active' ? 'disabled' : ''}><b>${index + 1}</b><span>${choice}</span></button>`).join('')}</div>
+      <div class="question-actions"><span class="retry-note">${result ? `오답 · 반격으로 HP가 ${result.damageTaken} 감소했어요.` : ''}</span>
+      <button class="submit-answer" id="submit-answer" ${selectedAnswer === null || battleBusy || battle.status !== 'active' ? 'disabled' : ''}>${result ? '다시 제출' : '정답 제출'}</button></div>`;
+    card.querySelectorAll<HTMLButtonElement>('[data-answer]').forEach(button => {
+      button.onclick = () => { selectedAnswer = Number(button.dataset.answer); renderBattle(); };
+    });
+    const submit = card.querySelector<HTMLButtonElement>('#submit-answer');
+    if (submit) submit.onclick = () => { if (selectedAnswer !== null) void submitBattleAnswer(selectedAnswer); };
   }
+
+  if (battle.status === 'defeat' && !battleBusy) renderBattleResult();
 }
 
-function findNext() {
-  const nodes=getAvailable();
-  if(!nodes.length) {toast('모든 전투를 완료했어요. 멋진 탐험이었어요!');return;}
-  availableCursor=(availableCursor+1)%nodes.length;
-  selectNode(nodes[availableCursor].id,true);
-}
-
-function showMaterials() {
-  showDialog('이번 모험을 만든 학습 자료',`<p class="dialog-intro">서로 다른 자료가 저마다의 섬이 되었어요.<br/>중앙 광장으로 돌아와 다른 영역을 탐험할 수 있어요.</p><div class="materials-list">${map.areas.map((a,i)=>`<div class="material-item"><span class="material-icon" style="background:${a.light};color:${a.dark}">${icon('files')}</span><div><small>자료 영역 0${i+1} · ${escape(a.name)}</small><h3>${escape(a.documentTitle)}</h3><p>${escape(a.fileName)} <span>· ${a.pages}쪽 · 전투 노드 10개</span></p></div><span class="sample-tag">샘플</span></div>`).join('')}</div><div class="mock-notice"><p>현재 파일명·페이지·지도 구성은 모두 목 데이터이며, 실제 업로드한 PDF가 아닙니다.</p></div>`,'materials-dialog');
-}
-
-$('#zoom-in').onclick=()=>camera.zoom(1.2);
-$('#zoom-out').onclick=()=>camera.zoom(1/1.2);
-$('#fit-map').onclick=()=>{camera.fit();toast('전체 지도를 펼쳤어요. 탐험한 곳은 계속 표시돼요.');};
-$('#locate').onclick=()=>focusNode(nodeById(map.session.currentNodeId));
-$('#find-node').onclick=findNext;
-$('#reopen-panel').onclick=()=>{panelOpen=true;renderPanel();};
-$('#source-button').onclick=showMaterials;
-$('#nodes').addEventListener('click',e=>{
-  const id=e.target instanceof Element ? e.target.closest('[data-node]')?.getAttribute('data-node') : null;
-  if(id) selectNode(id);
-});
-$('#nodes').addEventListener('keydown',e=>{
-  if(e.key!=='Enter' && e.key!==' ') return;
-  const id=e.target instanceof Element ? e.target.closest('[data-node]')?.getAttribute('data-node') : null;
-  if(id) { e.preventDefault(); selectNode(id); }
-});
-$('#help-button').onclick=()=>showDialog('지도와 친해지는 시간',`<p class="dialog-intro">조금씩 구름을 걷으며 나만의 길을 찾아보세요.</p><div class="help-steps">${[['hand','지도를 자유롭게 움직여요','지도를 누른 채 드래그하세요. 휠이나 + / − 버튼으로 확대하고 축소할 수 있어요.'],['map','작은 지도에서 멀리 떠나요','전체 지도 안쪽을 클릭하거나 드래그하면 그 위치로 화면이 움직여요. 제목 부분을 잡고 드래그하면 전체 지도 박스 자체를 옮길 수 있어요.'],['flag','갈림길에서 난이도를 골라요','중앙 광장에서 자료 영역을 골라 출발해요. 각 갈림길에서 다음 구간의 난이도를 선택하세요.'],['compass','도전하면 새로운 길이 열려요','빨간 색연필 동그라미는 선택한 노드예요. 노드를 완료하면 인접한 길이 나타나고 주변 구름이 걷혀요.'],['target','길을 잃어도 괜찮아요','현재 위치 버튼으로 돌아오거나, 갈 수 있는 곳 찾기로 다음 도전 장소를 찾아보세요. 방향키로도 지도를 옮길 수 있어요.']].map(([name,title,description],i)=>`<div class="help-step"><span>${icon(name)}</span><div><small>0${i+1}</small><h3>${title}</h3><p>${description}</p></div></div>`).join('')}</div>`,'help-dialog');
-$('#inventory-button').onclick=()=>showDialog('탐험가의 작은 배낭',`<p class="dialog-intro">이 지도에서 함께할 아이템이에요.</p><div class="inventory-items"><div><span>♡</span><h3>회복 아이템</h3><b>${map.inventory.recovery}개</b><p>전투 중 HP를 회복해요.</p></div><div><span>↗</span><h3>PASS</h3><b>${map.inventory.pass}개</b><p>문제 하나를 건너뛸 수 있어요.</p></div></div><div class="mock-notice"><p>현재 수량은 목 데이터입니다. 실제 아이템 사용과 소모 처리는 전투 API 연결 후 제공됩니다.</p></div>`);
-$('#leave-button').onclick=()=>{
-  showDialog('잠시 쉬어 갈까요?',`<p class="dialog-intro">실제 저장 API는 아직 연결되지 않았어요. 이 브라우저에서 잠시 쉬었다가 돌아올 수 있지만, 새로고침하거나 창을 닫으면 현재 진행은 사라져요.</p><div class="dialog-actions"><button class="button button-paper" id="keep-exploring">계속 탐험하기</button><button class="button button-primary" id="confirm-leave">잠시 쉬어 가기</button></div>`);
-  $('#keep-exploring').onclick=()=>dialog.close();
-  $('#confirm-leave').onclick=()=>showPause('잠깐의 쉼, 다음 모험을 위해','오늘도 새로운 배움에 한 걸음 가까워졌어요.');
-};
-$('#end-button').onclick=()=>{
-  showDialog('이번 탐험을 마칠까요?',`<p class="dialog-intro">현재까지 ${map.progress.total}개 전투 중 <strong>${map.progress.completed}개</strong>를 완료했어요.<br/>목 데이터 미리보기이므로 실제 아카이브는 생성되지 않아요.</p><div class="dialog-actions"><button class="button button-paper" id="continue-exploring">더 탐험하기</button><button class="button button-end" id="confirm-end" data-mutation>미리보기 종료</button></div>`);
-  $('#continue-exploring').onclick=()=>dialog.close();
-  $('#confirm-end').onclick=async()=>{if(await perform(()=>mapService.endPreview())) showPause('작은 배움이 모인 오늘의 모험',`전투 노드 ${map.progress.completed} / ${map.progress.total}개 클리어 · ${Math.round(map.progress.completed/map.progress.total*100)}% 탐험`);};
-};
-function showPause(title: string, description: string) {
-  showDialog(title,`<div class="pause-illustration">${art(nodeById('start'))}</div><p class="dialog-intro">${description}</p><p class="dialog-fine">이 미리보기의 진행은 저장되지 않습니다.</p><div class="dialog-actions"><button class="button button-primary" id="restart-preview">처음부터 다시 둘러보기</button></div>`);
-  $('#restart-preview').onclick=()=>location.reload();
-  if(map.session.status==='active') {
-    const continueButton=document.createElement('button'); continueButton.className='button button-paper';continueButton.textContent='지도로 돌아가기';continueButton.onclick=()=>dialog.close();$('#dialog .dialog-actions').prepend(continueButton);
-  }
-}
-
-// The minimap uses pointer capture: click, long press and continuous drag share
-// one coordinate conversion and work for both mouse and touch input.
-makePanelMovable($('.minimap-card'), $<HTMLButtonElement>('.minimap-heading'), $('.map-frame'));
-let miniPointer: number | null=null;
-function moveFromMini(e: PointerEvent) {
-  const mini=$<SVGSVGElement>('#minimap');
-  const transform=mini.getScreenCTM();
-  if (!transform) return;
-  const point=new DOMPoint(e.clientX,e.clientY).matrixTransform(transform.inverse());
-  const bounds=mini.viewBox.baseVal;
-  const x=Math.max(bounds.x,Math.min(bounds.x+bounds.width,point.x));
-  const y=Math.max(bounds.y,Math.min(bounds.y+bounds.height,point.y));
-  // Zoom in from the overview before panning; otherwise a fully visible axis
-  // stays locked at the center and clicks along that axis appear to do nothing.
-  focusPosition(x,y);
-}
-$('#minimap').addEventListener('pointerdown',e=>{if(e.button!==0)return;e.preventDefault();miniPointer=e.pointerId;$('#minimap').setPointerCapture(e.pointerId);moveFromMini(e);});
-$('#minimap').addEventListener('pointermove',e=>{if(e.pointerId===miniPointer)moveFromMini(e);});
-const releaseMini=()=>{miniPointer=null;};
-$('#minimap').addEventListener('pointerup',releaseMini);
-$('#minimap').addEventListener('pointercancel',releaseMini);
-$('#minimap').addEventListener('lostpointercapture',releaseMini);
-$('#minimap').addEventListener('keydown',e=>{const d=130/camera.state.zoom;if(e.key==='ArrowLeft')camera.moveTo(camera.state.x-d,camera.state.y);else if(e.key==='ArrowRight')camera.moveTo(camera.state.x+d,camera.state.y);else if(e.key==='ArrowUp')camera.moveTo(camera.state.x,camera.state.y-d);else if(e.key==='ArrowDown')camera.moveTo(camera.state.x,camera.state.y+d);else return;e.preventDefault();});
-
-async function load() {
+async function startSelectedBattle() {
+  const node = byId.get(selectedId)!;
+  if (node.id === 'n1') return showToast('출발 지점은 전투 노드가 아니에요.');
+  if (node.state === 'locked' || battleBusy) return;
+  battleBusy = true;
+  const button = element<HTMLButtonElement>('battle-button');
+  button.disabled = true;
+  button.textContent = '전투 준비 중…';
   try {
-    map=await mapService.getMap();
-    $('#map-defs').innerHTML=defs;
-    $('#landscape').innerHTML=renderLandscape(map);
-    $('#decorations').innerHTML=renderDecorations(map);
-    $('#clouds').innerHTML=renderClouds();
-    if (innerWidth < 600) camera.state.zoom = .58;
-    render();$('#loading').hidden=true;
-  } catch {
-    $('#loading').innerHTML='<strong>지도를 펼치지 못했어요.</strong><button class="button button-primary" id="retry-load">다시 시도</button>';
-    $('#retry-load').onclick=load;
+    activeBattle = await battleService.startBattle(node.id, node.title, playerHp);
+    selectedAnswer = null;
+    element('exploration-screen').hidden = true;
+    element('battle-screen').hidden = false;
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '전투를 시작하지 못했어요.');
+    button.disabled = false;
+    button.textContent = '전투 시작 →';
+  } finally { battleBusy = false; renderBattle(); }
+}
+
+async function waitForPose(ms: number) {
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    await new Promise(resolve => window.setTimeout(resolve, ms));
   }
 }
-load();
+
+async function submitBattleAnswer(answer: number) {
+  if (!activeBattle || !activeBattle.selectedMonsterId || battleBusy) return;
+  battleBusy = true;
+  const targetId = activeBattle.selectedMonsterId;
+  try {
+    activeBattle = await battleService.submitAnswer(activeBattle.id, targetId, answer);
+    playerHp = activeBattle.playerHp;
+    const result = activeBattle.lastResult;
+    const target = activeBattle.monsters.find(monster => monster.id === targetId);
+    const questionIndex = activeBattle.questions.findIndex(question => question.id === target?.questionId);
+    const question = activeBattle.questions[questionIndex];
+    if (result && question && !allNodesCleared()) {
+      const key = `${activeBattle.nodeId}:${questionIndex}`;
+      const previous = questionRecords.get(key);
+      if (!previous?.solved) {
+        questionRecords.set(key, {
+          question: question.content, answer: question.choices[result.correctAnswer],
+          explanation: result.explanation, solved: result.correct,
+          wrongAttempts: (previous?.wrongAttempts ?? 0) + (result.correct ? 0 : 1),
+        });
+      }
+    }
+    selectedAnswer = null;
+    renderBattle();
+    if (activeBattle.lastResult?.correct) {
+      await waitForPose(400);
+      activeBattle = await battleService.setMonsterVisualState(activeBattle.id, targetId, 'defeated');
+      renderBattle();
+      if (activeBattle.status === 'victory') await waitForPose(300);
+    } else {
+      await waitForPose(480);
+      for (const entry of activeBattle.monsters) {
+        entry.visualState = entry.id === activeBattle.selectedMonsterId ? 'selected' : 'idle';
+      }
+    }
+  } catch (error) { showToast(error instanceof Error ? error.message : '답안을 제출하지 못했어요.'); }
+  finally {
+    battleBusy = false;
+    renderBattle();
+    if (activeBattle?.status === 'victory') renderBattleResult();
+  }
+}
+
+function renderBattleResult() {
+  if (!activeBattle) return;
+  const battle = activeBattle;
+  const victory = battle.status === 'victory';
+  const node = byId.get(battle.nodeId)!;
+  const hasReward = victory && node.state === 'ready';
+  const newPaths = node.children.filter(id => byId.get(id)?.state === 'locked').length;
+  const result = element<HTMLDialogElement>('battle-result-card');
+  if (result.open) return;
+  result.innerHTML = `
+    ${victory ? '<span class="clear-trophy" aria-hidden="true">🏆</span><span class="clear-sticker">STAGE CLEAR</span>' : ''}
+    <h2 id="battle-result-title">${hasReward ? '노드 클리어!' : victory ? '복습 완료!' : '이번 탐험은 여기까지예요'}</h2>
+    <p>${victory ? `몬스터 ${battle.monsters.length}마리를 모두 물리쳤어요.${hasReward && newPaths ? ` · 새로운 길 ${newPaths}개가 열려요` : ''}` : 'HP가 모두 소진되었어요.'}</p>
+    <form id="battle-reward-form">
+      ${hasReward ? `<fieldset class="reward-choices">
+        <legend>보상을 하나 골라 가져가요</legend>
+        <p>현재 HP ${battle.playerHp} / ${battle.playerMaxHp} · 받은 아이템은 가방에서 사용할 수 있어요.</p>
+        <div class="reward-options">${(['potion', 'pass'] as const).map(kind => `<label class="reward-option">
+          <input type="radio" name="reward" value="${kind}" ${kind === 'potion' ? 'checked autofocus' : ''}>
+          <small class="reward-count">지금 ${inventory[kind]}개</small><span class="reward-check" aria-hidden="true">✓</span>
+          ${itemArt(kind)}<strong>${itemLabels[kind]} 1개</strong><small>${itemDescriptions[kind]}</small>
+        </label>`).join('')}</div>
+      </fieldset>` : ''}
+      <button class="battle-button" id="return-to-map" ${hasReward ? '' : 'autofocus'}>${hasReward ? '회복 물약 받고 지도 돌아가기 →' : '지도로 돌아가기 →'}</button>
+    </form>`;
+  const form = result.querySelector<HTMLFormElement>('#battle-reward-form')!;
+  const getReward = () => {
+    const choice = new FormData(form).get('reward');
+    return choice === 'potion' || choice === 'pass' ? choice : undefined;
+  };
+  form.onchange = () => {
+    const choice = getReward();
+    if (choice) element('return-to-map').textContent = `${itemLabels[choice]} 받고 지도 돌아가기 →`;
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const choice = getReward();
+    if (hasReward && !choice) return;
+    finishBattle(victory, choice);
+  };
+  result.oncancel = event => event.preventDefault();
+  result.showModal();
+}
+
+function finishBattle(victory: boolean, reward?: ItemKind) {
+  if (!activeBattle) return;
+  const node = byId.get(activeBattle.nodeId)!;
+  if (victory && node.state === 'ready' && !reward) return renderBattleResult();
+  const newlyCleared = Boolean(victory && reward && clearBattle(node, byId));
+  if (newlyCleared && reward) inventory[reward]++;
+  if (!victory) playerHp = Math.max(4, playerHp);
+  saveProgress();
+  activeBattle = null;
+  element('battle-screen').hidden = true;
+  element('exploration-screen').hidden = false;
+  element<HTMLDialogElement>('battle-result-card').close();
+  render();
+  if (newlyCleared && allNodesCleared()) showExplorationResult();
+  showToast(reward ? `${itemLabels[reward]} 1개를 받았어요.` : victory ? '복습을 마쳤어요.' : '체력을 조금 회복하고 지도에 돌아왔어요.');
+}
+
+let toastTimer = 0;
+function showToast(message: string) {
+  const toast = element('toast');
+  toast.textContent = message;
+  toast.classList.add('visible');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toast.classList.remove('visible'), 2600);
+}
+
+let pointer: { id: number; x: number; y: number; cameraX: number; cameraY: number } | undefined;
+let dragged = false;
+viewport.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || pointer) return;
+  dragged = false;
+  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, cameraX: camera.x, cameraY: camera.y };
+});
+viewport.addEventListener('pointermove', event => {
+  if (!pointer || pointer.id !== event.pointerId) return;
+  const dx = event.clientX - pointer.x;
+  const dy = event.clientY - pointer.y;
+  if (!dragged && Math.hypot(dx, dy) < 5) return;
+  if (!dragged) viewport.setPointerCapture(event.pointerId);
+  dragged = true;
+  viewport.classList.add('dragging');
+  camera.x = pointer.cameraX - dx / view().scale;
+  camera.y = pointer.cameraY - dy / view().scale;
+  updateCamera();
+});
+for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+  window.addEventListener(event, e => {
+    if (pointer?.id !== e.pointerId) return;
+    pointer = undefined;
+    viewport.classList.remove('dragging');
+  });
+}
+viewport.addEventListener('click', event => {
+  if (!dragged) return;
+  dragged = false;
+  event.stopPropagation();
+}, true);
+viewport.addEventListener('wheel', event => {
+  event.preventDefault();
+  const box = viewport.getBoundingClientRect();
+  zoom(Math.exp(-event.deltaY * .0015), event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2);
+}, { passive: false });
+
+function selectNode(target: EventTarget | null, keyboard = false) {
+  const id = (target as Element | null)?.closest<SVGGElement>('[data-node]')?.dataset.node;
+  if (!id) return;
+  const node = byId.get(id);
+  if (!node) return;
+  if (node.state === 'locked') return showToast('앞의 노드를 먼저 클리어해 주세요.');
+  selectedId = id;
+  const passed = passArmed && inventory.pass > 0 && id !== 'n1' && clearBattle(node, byId);
+  if (passed) {
+    inventory.pass--;
+    passArmed = false;
+    passedNodes++;
+    saveProgress();
+    showToast(`PASS로 ‘${node.title}’ 노드를 건너뛰었어요.`);
+  }
+  render();
+  if (passed && allNodesCleared()) showExplorationResult();
+  else if (keyboard) nodeLayer.querySelector<SVGElement>(`[data-node="${id}"]`)?.focus();
+}
+nodeLayer.addEventListener('click', event => selectNode(event.target));
+nodeLayer.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  event.preventDefault();
+  selectNode(event.target, true);
+});
+viewport.addEventListener('keydown', event => {
+  if (event.target !== viewport) return;
+  const step = 55 / camera.zoom;
+  switch (event.key) {
+    case 'ArrowLeft': camera.x -= step; break;
+    case 'ArrowRight': camera.x += step; break;
+    case 'ArrowUp': camera.y -= step; break;
+    case 'ArrowDown': camera.y += step; break;
+    case '+': case '=': zoom(1.2); break;
+    case '-': zoom(1 / 1.2); break;
+    default: return;
+  }
+  event.preventDefault();
+  updateCamera();
+});
+minimap.addEventListener('pointerdown', event => {
+  const transform = minimap.getScreenCTM();
+  if (!transform) return;
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
+  camera.x = point.x;
+  camera.y = point.y;
+  updateCamera();
+});
+
+function confirm(title: string) {
+  const dialog = element<HTMLDialogElement>('confirm-dialog');
+  dialog.innerHTML = `<h2>${title}</h2><p>탐험 진행도와 HP는 이 브라우저에 자동 저장돼요.</p>
+    <form method="dialog"><button value="continue">계속 탐험하기</button><button value="close">확인</button></form>`;
+  dialog.showModal();
+}
+
+const tape = art('tape.png');
+if (tape) element('battle-card').style.setProperty('--tape', `url("${tape}")`);
+const paper = art('paper.webp');
+if (paper) document.documentElement.style.setProperty('--paper', `url("${paper}")`);
+minimap.setAttribute('viewBox', worldView);
+element('leave-button').onclick = () => confirm('지도를 나갈까요?');
+element('end-button').onclick = () => {
+  if (allNodesCleared()) showExplorationResult();
+  else confirm('오늘의 탐험을 마칠까요?');
+};
+element('battle-retreat').onclick = () => {
+  if (battleBusy) return;
+  if (!activeBattle || activeBattle.status !== 'active') return finishBattle(activeBattle?.status === 'victory');
+  const dialog = element<HTMLDialogElement>('confirm-dialog');
+  dialog.innerHTML = '<h2>전투에서 물러날까요?</h2><p>이 노드는 클리어되지 않으며 전투 중 받은 피해는 유지돼요.</p><form method="dialog"><button value="continue">계속 싸우기</button><button id="confirm-retreat" value="close">지도로 돌아가기</button></form>';
+  dialog.showModal();
+  dialog.querySelector<HTMLButtonElement>('#confirm-retreat')!.onclick = () => {
+    playerHp = activeBattle?.playerHp ?? playerHp;
+    saveProgress();
+    activeBattle = null;
+    element('battle-screen').hidden = true;
+    element('exploration-screen').hidden = false;
+    render();
+  };
+};
+renderTerrain();
+render();
+if (import.meta.env.DEV) {
+  element('map-scroll').insertAdjacentHTML('afterend', `<div class="map-debug" role="group" aria-label="지도 디버그">
+    <button type="button" id="debug-fog" aria-controls="fog" aria-pressed="false">구름 끄기</button>
+    <button type="button" id="debug-complete">지도 완성하기</button>
+  </div>`);
+  const debugFog = element<HTMLButtonElement>('debug-fog');
+  debugFog.onclick = () => {
+    const hidden = element<SVGGElement>('fog').classList.toggle('debug-hidden');
+    debugFog.textContent = hidden ? '구름 켜기' : '구름 끄기';
+    debugFog.setAttribute('aria-pressed', String(hidden));
+  };
+  element('debug-complete').onclick = () => {
+    const originalStates = nodes.map(node => node.state);
+    nodes.forEach(node => { node.state = 'clear'; });
+    render();
+    element('exploration-result').addEventListener('close', () => {
+      nodes.forEach((node, index) => { node.state = originalStates[index]; });
+      render();
+    }, { once: true });
+    showExplorationResult(true);
+  };
+}
+new ResizeObserver(updateCamera).observe(viewport);

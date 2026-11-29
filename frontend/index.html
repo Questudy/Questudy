@@ -3,44 +3,82 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#f6f4eb" />
-    <meta name="description" content="학습 자료가 모험이 되는 곳. Questudy 탐험 지도 로컬 미리보기." />
-    <title>탐험 지도 · Questudy</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='14' fill='%232f6b50'/%3E%3Cpath d='M10 12h12l3 4 3-4h10v25H27l-3 3-3-3H10z' fill='%23fff4cb'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#fbfaf3" />
+    <meta name="description" content="중앙에서 여러 방향으로 펼쳐지는 Questudy 학습 탐험 지도" />
+    <title>데이터베이스 3장 · 탐험 지도</title>
     <link rel="stylesheet" href="./src/styles.css" />
-    <link rel="stylesheet" href="./src/map-header.css" />
     <script type="module" src="./src/app.ts"></script>
   </head>
   <body>
-    <main class="app-shell">
-      <section class="adventure" aria-label="학습 탐험 지도">
-        <div class="map-header">
-          <button class="source-info" id="source-button"><span class="source-book" data-icon="atlas"></span><span class="source-text"><span class="file-badge" id="source-file">DB_03.pdf <span>· 38쪽</span></span><strong id="map-title">데이터베이스 3장 외 3개 자료</strong></span></button>
-          <div class="progress-block"><div class="progress-heading"><span>진행도</span><strong><span id="progress-label">0/40 클리어</span> · <span id="progress-percent">0%</span></strong></div><div class="progress-track"><span id="progress-fill"></span></div><div class="progress-caption"><span id="progress-caption">남은 전투 40곳</span><span id="fog-caption">안개 낀 곳 있음</span></div></div>
-          <div class="player-block"><span class="heart" data-icon="heart"></span><div><div><b>PLAYER HP</b><strong id="hp-value">80 <span>/ 100</span></strong></div><div class="hp-track"><span id="hp-fill"></span></div></div></div>
-          <button class="inventory-button" id="inventory-button"><span class="inventory-title">인벤토리</span><span class="inventory-pill inventory-recovery">회복 <b id="recovery-count">×2</b></span><span class="inventory-pill inventory-pass">PASS <b id="pass-count">×3</b></span></button>
-          <div class="exit-buttons"><button class="button button-paper" id="leave-button">나가기</button><button class="button button-end" id="end-button">탐험 종료</button></div>
+    <main class="quest-map" id="exploration-screen" aria-label="데이터베이스 3장 탐험 지도">
+      <header class="topbar">
+        <button class="text-action" id="leave-button">← 나가기</button>
+        <div class="material-heading"><strong>데이터베이스 3장</strong><span>DB_03.pdf · 100쪽</span></div>
+        <div class="progress-summary" aria-label="진행도"><div><span>진행도</span><strong><b id="progress-count">6 / 24</b> · <b id="progress-percent">25%</b></strong></div><div class="progress-track"><i id="progress-fill" style="width:25%"></i></div></div>
+        <div class="player-summary"><div class="hp"><b>HP</b><span class="hearts" id="hearts" aria-label="체력 8/10"></span><small>8 / 10</small></div><span class="divider"></span><div class="items" id="map-items"></div></div>
+        <button class="text-action end-action" id="end-button">탐험 종료</button>
+      </header>
+      <section class="map-stage">
+        <div class="map-scroll" id="map-scroll" tabindex="0" aria-label="탐험 지도. 방향키로 이동하고 +, − 키로 확대하거나 축소할 수 있습니다">
+          <svg id="map" role="group" aria-labelledby="map-title map-desc">
+            <title id="map-title">데이터베이스 학습 탐험 지도</title>
+            <desc id="map-desc">중앙 출발점에서 여러 방향으로 학습 경로가 이어집니다.</desc>
+            <defs>
+              <filter id="pencil-tooth" x="-20%" y="-35%" width="140%" height="170%" color-interpolation-filters="sRGB">
+                <feTurbulence type="fractalNoise" baseFrequency=".31 .62" numOctaves="3" seed="27" result="grain"/>
+                <feDisplacementMap in="SourceGraphic" in2="grain" scale="1.5" xChannelSelector="R" yChannelSelector="G" result="rough"/>
+                <feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  3.6 0 0 0 -1.03" result="tooth"/>
+                <feComposite in="rough" in2="tooth" operator="in"/>
+              </filter>
+            </defs>
+            <g id="terrain" aria-hidden="true"></g><g id="routes" aria-hidden="true"></g>
+            <g id="locked-nodes" aria-hidden="true" pointer-events="none"></g>
+            <g id="fog" aria-hidden="true" pointer-events="none"></g>
+            <g id="frontier-routes" aria-hidden="true" pointer-events="none"></g><g id="map-nodes"></g>
+          </svg>
         </div>
-
-        <div class="map-frame">
-          <div class="map-viewport" id="viewport" tabindex="0" role="region" aria-label="탐험 지도. 방향키로 이동하고 더하기, 빼기로 확대 축소할 수 있습니다.">
-            <svg id="map-svg" xmlns="http://www.w3.org/2000/svg" aria-label="지식의 군도 탐험 지도"><defs id="map-defs"></defs><g id="world"><g id="landscape"></g><g id="paths"></g><g id="decorations"></g><g id="nodes"></g><g id="clouds" pointer-events="none"></g></g></svg>
-          </div>
-
-          <div class="map-tools"><div class="zoom-tools"><button id="zoom-in" class="map-tool" aria-label="지도 확대" title="확대 (+)"><span data-icon="plus"></span></button><span></span><button id="zoom-out" class="map-tool" aria-label="지도 축소" title="축소 (-)"><span data-icon="minus"></span></button></div><button id="fit-map" class="map-tool" aria-label="지도 전체 보기" title="지도 전체 보기"><span data-icon="expand"></span></button><button id="locate" class="map-tool" aria-label="현재 위치로 이동" title="현재 위치로 이동"><span data-icon="target"></span></button></div>
-          <div class="discovery-tools"><button id="find-node" class="find-button"><span data-icon="compass"></span>갈 수 있는 곳 찾기 <b id="available-count">4</b><span data-icon="chevron"></span></button><span class="pan-hint"><span data-icon="hand"></span>드래그해서 이동 · 휠로 확대 / 축소</span></div>
-          <div class="map-position"><span class="live-dot"></span><span id="position-label">중앙 · 출발의 광장</span></div>
-
-          <aside class="node-panel" id="node-panel" aria-label="선택한 노드 설명"></aside>
-          <button id="reopen-panel" class="reopen-panel" hidden><span data-icon="panel"></span>노드 정보</button>
-
-          <div class="bottom-tools"><button class="help-button" id="help-button"><span data-icon="help"></span>지도 보는 법</button><span class="zoom-label" id="zoom-label">100%</span></div>
-          <section class="minimap-card" aria-label="전체 지도"><button type="button" class="minimap-heading" aria-label="전체 지도 박스 이동. 드래그하거나 방향키로 위치를 조절하세요." title="제목을 잡고 드래그하면 박스가 이동해요"><span><span data-icon="map"></span>전체 지도</span><small>잡아서 이동</small></button><svg id="minimap" viewBox="0 0 2400 1800" role="img" aria-label="전체 지도. 클릭하거나 누른 채 드래그하면 해당 위치로 화면이 이동합니다." tabindex="0"></svg><span class="minimap-caption"><i></i>현재 보고 있는 위치</span></section>
-          <div id="loading" class="loading-overlay"><span class="loading-compass">✧</span><strong>모험의 지도를 펼치는 중…</strong></div>
-        </div>
+        <aside class="battle-card" id="battle-card" aria-live="polite"></aside>
+        <div class="map-tip">드래그해서 이동 · 휠로 확대 및 축소</div>
+        <section class="minimap" aria-label="전체 지도">
+          <svg id="minimap" aria-hidden="true"></svg>
+        </section>
       </section>
     </main>
-    <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
-    <div id="toast" role="status" aria-live="polite"></div>
+    <main class="battle-screen" id="battle-screen" aria-label="학습 전투" hidden>
+      <header class="battle-topbar">
+        <button class="text-action" id="battle-retreat">← 지도</button>
+        <div class="battle-material"><strong>데이터베이스 3장</strong><small id="battle-title"></small></div>
+        <div class="progress-summary"><div><span>진행도</span><strong id="battle-progress"></strong></div><div class="progress-track"><i id="battle-progress-fill"></i></div></div>
+        <div class="battle-player-hp"><span>HP</span><span class="hearts" id="battle-hearts" aria-hidden="true"></span><strong id="battle-hp-text"></strong><div class="items" id="battle-items"></div></div>
+      </header>
+      <section class="battlefield">
+        <svg class="battle-landscape" viewBox="0 0 940 620" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <defs>
+            <g id="battle-fir"><path d="M-4 2h8v23h-8z" fill="#765236"/><path d="M0-68 22-15H12L28 5Q0 18-28 5L-12-15H-22Z" fill="#477d52"/><path d="M0-68V12Q-20 12-28 5L-12-15H-22Z" fill="#669560"/></g>
+            <g id="battle-oak"><path d="M-5 0h10v29h-10z" fill="#77563e"/><path d="M-27 0Q-41-14-25-30Q-25-49-7-46Q9-57 22-40Q37-36 32-20Q46-5 27 7Q11 20-6 12Q-23 16-27 0Z" fill="#487d51"/><path d="M-24-1Q-33-14-19-24Q-20-42-3-39Q12-50 20-32Q35-28 25-11Q32 0 16 8Q-10 18-24-1Z" fill="#659558"/><circle cx="-11" cy="-21" r="8" fill="#81a968"/></g>
+            <g id="battle-cloud"><path d="M0 25Q5 5 30 8Q43-8 60 2Q82-7 95 11Q115 11 119 27Q99 35 78 30Q64 42 48 32Q19 41 0 25Z" fill="#a9c6da"/><path d="M0 17Q6 0 30 1Q45-15 61-5Q80-14 95 4Q111 1 119 20Q98 27 78 21Q64 33 47 23Q19 33 0 17Z" fill="#d9e4e8"/><path d="M1 10Q6-8 29-6Q44-25 62-14Q80-23 95-5Q116-6 119 13Q98 19 77 14Q64 24 47 17Q18 24 1 10Z" fill="#f4efe0"/></g>
+            <g id="battle-grass"><path d="M0 0 5-13 8 0 12-8 15 0 19-16 23 0Z" fill="#709960"/></g>
+          </defs>
+          <path d="M0 0h940v620H0Z" fill="#d9e6e9"/>
+          <path d="M342 205 422 94 503 205 533 139 590 205Z" fill="#9eb5b7"/>
+          <path d="M422 94 445 126 428 121 417 133 401 124Z M533 139 549 158 535 154 527 163 519 155Z" fill="#f5efdf"/>
+          <path d="M0 189Q245 177 438 202T940 183V620H0Z" fill="#afc0aa"/>
+          <path d="M0 232Q220 210 477 239T940 217V620H0Z" fill="#d3dec1"/>
+          <path d="M0 295Q230 250 465 283T940 266V620H0Z" fill="#b5cda2"/>
+          <path d="M0 405Q250 344 465 394T940 377V620H0Z" fill="#92b485"/>
+          <use href="#battle-cloud" x="100" y="64"/><use href="#battle-cloud" x="670" y="20"/><use href="#battle-cloud" x="846" y="107"/>
+          <use href="#battle-fir" transform="translate(24 260) scale(1.7)"/><use href="#battle-fir" transform="translate(66 256) scale(1.44)"/><use href="#battle-oak" transform="translate(72 257) scale(1.2)"/>
+          <use href="#battle-fir" transform="translate(908 261) scale(1.8)"/><use href="#battle-fir" transform="translate(852 248) scale(1.4)"/><use href="#battle-oak" transform="translate(867 259) scale(1.24)"/>
+          <use href="#battle-grass" x="126" y="299"/><use href="#battle-grass" x="786" y="284"/><use href="#battle-grass" x="45" y="453"/><use href="#battle-grass" x="860" y="428"/><use href="#battle-grass" x="899" y="540"/>
+        </svg>
+        <div class="battle-banner" id="battle-banner-title" role="status"></div>
+        <section class="monster-party" id="monster-party" aria-label="등장 몬스터"></section>
+        <section class="question-card" id="question-card" aria-live="polite"></section>
+        <dialog class="battle-result-card" id="battle-result-card" aria-labelledby="battle-result-title"></dialog>
+      </section>
+    </main>
+    <dialog class="exploration-result" id="exploration-result" aria-labelledby="exploration-result-title"></dialog>
+    <dialog class="inventory-dialog" id="inventory-dialog" aria-labelledby="inventory-title"></dialog>
+    <dialog id="confirm-dialog"></dialog><div class="toast" id="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
