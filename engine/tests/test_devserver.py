@@ -1,0 +1,145 @@
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from engine.devserver import create_app
+from engine.samples import sample_jsonl, sample_question_set
+
+
+@pytest.fixture
+def client(tmp_path):
+    with TestClient(create_app(root=tmp_path)) as c:
+        yield c
+
+
+def test_page_docs_and_sample_download(client):
+    page = client.get("/")
+    assert page.status_code == 200 and "AI 결과 JSON 올리기" in page.text
+    assert client.get("/docs").status_code == 200
+    sample = client.get("/api/engine/sample-questions")
+    assert sample.status_code == 200 and sample.text == sample_jsonl()
+    status = client.get("/api/engine/status").json()
+    assert set(status) == {"enemyNames", "itemNames", "difficulty"} and status["difficulty"] == {"min": 1, "max": 10}
+
+
+def upload(client, text, query="difficulty=6"):
+    return client.post(f"/api/engine/maps?{query}", content=text.encode("utf-8"), headers={"Content-Type": "application/x-ndjson"})
+
+
+def test_ai_json_upload_creates_playable_map(client, tmp_path):
+    res = upload(client, sample_jsonl(), "difficulty=6&file_name=os.jsonl")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["documents"][0]["counts"] == {"하": 8, "중": 8, "상": 8}
+    assert body["documents"][0]["pageCheck"] is False  # sample-os는 QS-4 자료가 아니다
+    assert body["snapshot"]["difficulty"] == {"level": 6, "max": 10}
+    map_id = body["mapId"]
+    assert {"map.json", "state.json", "questions.jsonl"} <= {p.name for p in (tmp_path / map_id).iterdir()}
+    assert client.get("/api/engine/maps").json()[0]["difficulty"] == 6
+
+    act = lambda a: client.post(f"/api/engine/maps/{map_id}/actions", json=a)
+    assert act({"type": "choose_difficulty", "node_id": "a1-1", "difficulty": "easy"}).status_code == 422
+    battle = act({"type": "move", "node_id": "a1-1"}).json()["snapshot"]["battle"]
+    assert battle["currentSlot"] == 0 and 2 <= battle["total"] <= 3 and "answerIndex" not in json.dumps(battle)
+    # 순서대로: 보기를 하나씩 골라 첫 몬스터를 처치하면 다음 몬스터가 출제
+    for i in range(4):
+        res = act({"type": "answer", "choice_index": i})
+        if res.json()["events"][0]["correct"]:
+            break
+    assert any(e["type"] in ("next_enemy", "battle_won") for e in res.json()["events"])
+    assert act({"type": "move", "node_id": "start"}).json()["detail"]["code"] == "in_battle"
+    assert act({"type": "teleport"}).status_code == 422
+    assert client.get(f"/api/engine/maps/{map_id}/result").json()["mapId"] == map_id
+
+
+def test_difficulty_is_required_when_creating_a_map(client):
+    res = upload(client, sample_jsonl(), "")
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "difficulty_required"
+    res = upload(client, sample_jsonl(), "difficulty=11")
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "invalid_difficulty"
+    rows = [json.loads(line) for line in sample_jsonl().splitlines()]
+    wrapped = json.dumps({"document_id": "sample-os", "difficulty_level": 9, "questions": rows}, ensure_ascii=False)
+    res = client.post("/api/engine/maps", content=wrapped.encode("utf-8"), headers={"Content-Type": "application/json"})
+    assert res.status_code == 200 and res.json()["snapshot"]["difficulty"]["level"] == 9
+    assert client.post("/api/engine/maps/demo", json={}).json()["detail"]["code"] == "difficulty_required"
+
+
+def test_review_and_wrong_note_through_the_api(client):
+    map_id = client.post("/api/engine/maps/demo", json={"difficulty": 3, "seed": 7}).json()["mapId"]
+    act = lambda a: client.post(f"/api/engine/maps/{map_id}/actions", json=a)
+    note = client.get(f"/api/engine/maps/{map_id}/wrong-note?node_id=a1-1")
+    assert note.status_code == 409 and note.json()["detail"]["code"] == "not_cleared"
+    answers = {q.id: q.answer_index for q in sample_question_set().questions}
+    snap = act({"type": "move", "node_id": "a1-1"}).json()["snapshot"]
+    first = snap["battle"]["current"]["question"]["id"]
+    act({"type": "answer", "choice_index": (answers[first] + 1) % 4})  # 첫 문제는 한 번 틀린다
+    while snap["battle"]:
+        snap = act({"type": "answer", "choice_index": answers[snap["battle"]["current"]["question"]["id"]]}).json()["snapshot"]
+    snap = act({"type": "claim_reward", "option_index": 0}).json()["snapshot"]
+    node = next(n for n in snap["nodes"] if n["id"] == "a1-1")
+    note = client.get(f"/api/engine/maps/{map_id}/wrong-note?node_id=a1-1").json()
+    assert node["cleared"] and node["reviewable"] and node["wrongNoteCount"] == note["total"] == 1
+    entry = note["nodes"][0]["entries"][0]
+    assert entry["questionId"] == first and entry["wrongChoices"] == [(answers[first] + 1) % 4] and "reveal" in entry
+
+    snap = act({"type": "start_review", "node_id": "a1-1"}).json()["snapshot"]
+    assert snap["session"]["phase"] == "review" and snap["review"]["index"] == 0
+    assert act({"type": "move", "node_id": "start"}).json()["detail"]["code"] == "in_review"
+    res = act({"type": "end_review"}).json()
+    assert res["events"][0]["type"] == "review_ended" and res["snapshot"]["review"] is None
+    assert client.get(f"/api/engine/maps/{map_id}/wrong-note").json()["nodes"][0]["nodeId"] == "a1-1"
+
+
+def test_invalid_ai_json_reports_every_issue(client):
+    rows = [json.loads(line) for line in sample_jsonl().splitlines()]
+    rows[0]["difficulty"] = "최상"
+    rows[3]["answer_index"] = 9
+    text = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
+    res = client.post("/api/engine/maps?difficulty=5", content=text.encode("utf-8"))
+    assert res.status_code == 422
+    detail = res.json()["detail"]
+    assert detail["code"] == "invalid_question_data"
+    assert [i["question_id"] for i in detail["issues"]] == [rows[0]["id"], rows[3]["id"]]
+    # 잘못된 문제만 빼고 만들기
+    res = client.post("/api/engine/maps?difficulty=5&skip_invalid=true", content=text.encode("utf-8"))
+    assert res.status_code == 200 and len(res.json()["documents"][0]["skipped"]) == 2
+
+
+def test_too_few_questions_is_reported(client):
+    row = sample_jsonl().splitlines()[0]  # 몬스터 2마리를 채우려면 문제가 2개 이상 필요하다
+    res = upload(client, row, "difficulty=5")
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "insufficient_questions"
+
+
+def test_qs4_material_pages_are_used_for_checks(client, tmp_path, monkeypatch):
+    from backend import materials
+
+    monkeypatch.setattr(materials, "MATERIALS_DIR", tmp_path / "materials")
+    pdf = (materials.Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "cache-text.pdf").open("rb")
+    from starlette.datastructures import UploadFile
+
+    material = materials.store_material(UploadFile(pdf, filename="cache-text.pdf"))
+    page = next(p for p in material.pages if p.text.strip())
+    excerpt = page.text.strip().splitlines()[0][:30]
+    base = {"document_id": str(material.material_id), "question": "캐시 메모리에 대한 설명은?", "options": ["가", "나"],
+            "answer_index": 0, "explanation": "자료 참고", "source_page": page.page_number, "source_excerpt": excerpt}
+    rows = [dict(base, id=f"q{d}", difficulty=d) for d in "하중상"]
+    ok = client.post("/api/engine/maps?difficulty=5", content="\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode())
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["documents"][0]["pageCheck"] is True
+    rows[1]["source_excerpt"] = "자료에 없는 문장입니다."
+    bad = client.post("/api/engine/maps?difficulty=5", content="\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode())
+    assert bad.status_code == 422 and "출처 문장 불일치" in bad.json()["detail"]["issues"][0]["message"]
+
+
+def test_demo_maps_persist_and_restart(client, tmp_path):
+    created = client.post("/api/engine/maps/demo", json={"difficulty": 5}).json()
+    map_id = created["mapId"]
+    assert created["snapshot"]["areas"][0]["documentId"] == "sample-os"
+    big = client.post("/api/engine/maps/demo", json={"synthetic": 60, "seed": 3, "difficulty": 10}).json()
+    assert big["snapshot"]["progress"]["total"] == 12 and big["snapshot"]["difficulty"]["level"] == 10
+    client.post(f"/api/engine/maps/{map_id}/actions", json={"type": "end_exploration"})
+    with TestClient(create_app(root=tmp_path)) as again:
+        assert again.get(f"/api/engine/maps/{map_id}").json()["session"]["status"] == "ended"
+        assert again.post(f"/api/engine/maps/{map_id}/restart").json()["session"]["status"] == "active"
