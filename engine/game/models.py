@@ -148,14 +148,17 @@ class Battle(BaseModel):
     """전투 노드에 들어오기 직전 위치. HP 0으로 실패하면 이곳으로 돌아간다."""
     attempt: int = 1
     """이 노드에 몇 번째 도전하는지 (실패 후 재도전이면 2 이상)."""
+    target_slot: int | None = None
+    """플레이어가 고른 공격 대상 (select_target). 없거나 이미 쓰러졌으면 순번이 가장 빠른 몬스터."""
 
     def alive(self) -> list[Enemy]:
         return [e for e in self.enemies if e.status == EnemyStatus.ALIVE]
 
     def current(self) -> Enemy | None:
-        """지금 문제를 내는 몬스터: 살아 있는 몬스터 중 순번이 가장 빠른 한 마리."""
+        """지금 문제를 내는 몬스터: 플레이어가 고른 대상, 고르지 않았으면 살아 있는 몬스터 중 순번이 가장 빠른 한 마리."""
         alive = self.alive()
-        return alive[0] if alive else None
+        chosen = next((e for e in alive if e.slot == self.target_slot), None)
+        return chosen or (alive[0] if alive else None)
 
     def enemy(self, slot: int) -> Enemy | None:
         return next((e for e in self.enemies if e.slot == slot), None)

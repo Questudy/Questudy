@@ -59,7 +59,7 @@ uv run --locked python -m pytest engine/tests                       # 엔진 테
 
 ## 백엔드 연결 예시
 
-엔진은 저장하지 않는다. 백엔드는 `GameMap`(생성 후 불변)과 `PlayState`(행동마다 통째로 저장)를 따로 저장한다. 판정과 피해 계산은 한 행동 안에서 끝나므로 행동 결과를 저장하면 그것이 '마지막 완료 턴'이다. 아래는 예시이며 `backend/main.py`에는 추가하지 않았다. 실제로 돌아가는 연결 예는 `engine/devserver.py`에 있다.
+엔진은 저장하지 않는다. 백엔드는 `GameMap`(생성 후 불변)과 `PlayState`(행동마다 통째로 저장)를 따로 저장한다. 제출용 연결은 `backend/game_api.py`(`/api/maps`)에 있고, 아래는 그 흐름을 줄인 예시다. 판정과 피해 계산은 한 행동 안에서 끝나므로 행동 결과를 저장하면 그것이 '마지막 완료 턴'이다. 아래는 예시이며 `backend/main.py`에는 추가하지 않았다. 실제로 돌아가는 연결 예는 `engine/devserver.py`에 있다.
 
 ```python
 from fastapi import HTTPException
@@ -104,6 +104,8 @@ build_wrong_note(game_map, state, node_id)     # node_id 생략 시 클리어한
 
 PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스터로 넘어가며, 턴을 쓰지 않고 피해도 없다. 노드당 몬스터는 2~3마리다 (팀 결정 2026-11-29).
 
+**공격 대상 고르기 (Figma 최종 시안 04-3, 팀 확인 필요):** `{"type": "select_target", "enemy_slot": n}`으로 살아 있는 몬스터 중 문제를 풀 몬스터를 바꿀 수 있다. 턴을 쓰지 않고 피해도 없으며 오답 뒤에도 바꿀 수 있다. 고른 오답 기록은 문제별로 남는다. 고른 몬스터를 처치·PASS·제외하면 다시 순번이 가장 빠른 몬스터가 나온다. 고르지 않으면 위 순서와 같다. 이미 쓰러진 몬스터를 고르면 `invalid_target`.
+
 ## 복기 모드·오답 노트 (기능 명세 6.3, 팀 결정 2026-11-29)
 
 - **복기:** 클리어한 전투 노드에 다시 들어가 그 노드의 문제를 처음부터 차례로 다시 푼다(`start_review`). 진행 중인 지도에서는 그 노드로 이동해서 시작하고, 종료·완료한 지도에서도 할 수 있다. 틀리면 같은 문제를 다시 고르고, 맞히면 정답·해설·근거를 보여 준 뒤 다음 문제로 넘어간다. 마지막 문제를 맞히면 `review_completed`로 끝나고, `end_review`로 언제든 그만둘 수 있다.
@@ -116,7 +118,7 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 
 | 목업 필드 | 엔진 값 | 덧붙인 필드 |
 | --- | --- | --- |
-| `nodes[]` | `kind`: start / battle (난이도 선택 노드 `gate`는 없앴다), `monsterCount` 2~3, 좌표는 `world` 2400×1800 기준, 출발점은 중앙 | `status`(current / completed / available / locked / failed), `failures`, `depth`, `pages`, `cleared`, `reviewable`(지금 복기 시작 가능), `wrongNoteCount` |
+| `nodes[]` | `kind`: start / battle (난이도 선택 노드 `gate`는 없앴다), `monsterCount` 2~3, 좌표는 `world` 2400×1800 기준, 출발점은 중앙 | `enemyKinds`(몬스터 그림 키: book / pencil / bat, Figma 시안의 책 괴물·연필 벌레·종이 박쥐), `status`(current / completed / available / locked / failed), `failures`, `depth`, `pages`, `cleared`, `reviewable`(지금 복기 시작 가능), `wrongNoteCount` |
 | `areas[]` | 자료 하나당 한 영역, 색상은 목업 순서 | `bounds`(영역 전체 사각형), `progress` |
 | `session` | 목업의 `difficulties`는 없앴다 (지도 난이도는 최상위 `difficulty`) | `phase`(explore / battle / reward / review / ended), `endReason`(completed / user_ended), `nodeFailures`, `turn`, `revision` |
 | `inventory` | `recovery`, `pass` | |
@@ -141,6 +143,7 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 
 ```json
 {"type": "move", "node_id": "a1-2"}
+{"type": "select_target", "enemy_slot": 1}
 {"type": "answer", "choice_index": 2}
 {"type": "use_item", "item": "recovery"}
 {"type": "use_item", "item": "pass"}
@@ -153,9 +156,9 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 
 복기 중의 `answer`는 복기 문제에 대한 답으로 처리한다.
 
-이벤트(애니메이션·피드백용, 순서대로): `moved`, `nodes_revealed`, `battle_started`(`currentSlot`, `attempt`), `answer_judged`(오답이면 정답 없이 `correct: false`), `enemy_defeated`, `next_enemy`(`enemySlot` — 다음 몬스터 출제), `player_damaged`(`amount`, `hp`, `enemySlot`), `item_used`, `question_excluded`, `battle_won`, `battle_lost`(`nodeId`, `failures`, `returnedTo`, `hp`), `hp_recovered`, `reward_offered`, `reward_claimed`, `map_completed`, `map_ended`(reason: completed / user_ended), `review_started`(`total`), `review_answer`(`correct`, 맞히면 `firstTry`·`reveal`), `review_next`, `review_completed`(`total`, `firstTry`), `review_ended`(`solved`, `total`).
+이벤트(애니메이션·피드백용, 순서대로): `moved`, `target_selected`(`enemySlot`), `nodes_revealed`, `battle_started`(`currentSlot`, `attempt`), `answer_judged`(오답이면 정답 없이 `correct: false`), `enemy_defeated`, `next_enemy`(`enemySlot` — 다음 몬스터 출제), `player_damaged`(`amount`, `hp`, `enemySlot`), `item_used`, `question_excluded`, `battle_won`, `battle_lost`(`nodeId`, `failures`, `returnedTo`, `hp`), `hp_recovered`, `reward_offered`, `reward_claimed`, `map_completed`, `map_ended`(reason: completed / user_ended), `review_started`(`total`), `review_answer`(`correct`, 맞히면 `firstTry`·`reveal`), `review_next`, `review_completed`(`total`, `firstTry`), `review_ended`(`solved`, `total`).
 
-규칙 오류 코드: `map_ended`, `in_battle`, `reward_pending`, `not_in_battle`, `in_review`, `not_in_review`, `not_cleared`, `no_review_questions`, `unknown_node`, `node_hidden`, `not_reachable`, `not_current_enemy`, `no_enemy`, `invalid_choice`, `choice_already_tried`, `no_item`, `hp_full`, `no_reward`, `invalid_reward`, `map_mismatch`. 메시지는 화면에 바로 쓸 수 있는 한국어다.
+규칙 오류 코드: `invalid_target`, `map_ended`, `in_battle`, `reward_pending`, `not_in_battle`, `in_review`, `not_in_review`, `not_cleared`, `no_review_questions`, `unknown_node`, `node_hidden`, `not_reachable`, `not_current_enemy`, `no_enemy`, `invalid_choice`, `choice_already_tried`, `no_item`, `hp_full`, `no_reward`, `invalid_reward`, `map_mismatch`. 메시지는 화면에 바로 쓸 수 있는 한국어다.
 
 ## 지도 생성 규칙
 
@@ -194,7 +197,7 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 
 명세에 없거나 미정이어서 구현 중 정한 동작이다. 바꾸려면 `engine/game/rules.py`에서 해당 부분만 고치면 된다.
 
-1. 몬스터 출제 순서는 노드에 배정된 순서(쪽번호 순)다. 플레이어가 몬스터를 고르지 않는다.
+1. 몬스터 출제 순서는 노드에 배정된 순서(쪽번호 순)이고, 플레이어가 `select_target`으로 대상을 바꿀 수 있다 (Figma 시안 반영).
 2. 이미 틀린 보기를 다시 고르면 턴을 쓰지 않고 거절한다 (`choice_already_tried`). 화면도 그 보기를 비활성화하면 판정이 일치한다.
 3. 회복은 전투 중과 지도 이동 중 모두 쓸 수 있고, PASS는 전투 중에만 쓸 수 있다. 최대 HP에서는 회복을 쓸 수 없다.
 4. 전투 중에는 다른 노드로 이동할 수 없다. '나가기'는 저장만 하므로 이어 하면 같은 몬스터의 문제로 돌아온다.
@@ -234,4 +237,4 @@ PASS와 문제 오류 신고는 지금 몬스터에 적용되어 다음 몬스�
 | 확인 페이지: 난이도 선택 창 → 순차 전투 → 마지막 문제 피드백(정답·PASS) → 보상 → 오답 노트 → 복기 완료 요약 → 탐험 종료 후 복기·오답 노트, 문제 2개 지도 완주 | 개발 서버를 띄우고 헤드리스 Chrome으로 클릭 조작·화면 캡처 |
 | `engine new --pages`에 QS-4 `pages.json` 전달 | 테스트에서 `store_material()`로 PDF를 저장한 뒤 CLI 실행 |
 
-아직 확인하지 않은 것: 실제 AI가 만든 문제 파일, 제출용 화면 연결.
+제출용 화면(`frontend/`)은 `backend/game_api.py`를 거쳐 이 엔진을 호출한다. 아직 확인하지 않은 것: 실제 AI가 만든 문제 파일.

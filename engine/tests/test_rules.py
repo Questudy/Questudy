@@ -503,3 +503,38 @@ def test_review_state_survives_save_and_load():
     state = act(game_map, state, type="answer", choice_index=(game_map.questions[state.review.current()].answer_index + 1) % 4).state
     restored = PlayState.model_validate_json(state.model_dump_json())
     assert restored == state and restored.review.tried == state.review.tried
+
+
+def test_player_can_choose_which_monster_to_attack():
+    """Figma 04-3: 공격할 몬스터를 눌러 바꿀 수 있다. 턴·피해 없이 대상만 바뀌고, 오답 뒤에도 바꿀 수 있다."""
+    game_map, state = battle_map(3)
+    hp, turn = state.hp, state.turn
+    result = act(game_map, state, type="select_target", enemy_slot=2)
+    assert result.events == [{"type": "target_selected", "enemySlot": 2, "questionId": state.battle.enemies[2].question_id}]
+    state = result.state
+    assert state.battle.current().slot == 2 and state.hp == hp and state.turn == turn
+    # 오답 후 다른 몬스터로 바꾸고, 다시 돌아오면 고른 오답 기록이 남아 있다
+    wrong = current_wrong(game_map, state)
+    state = act(game_map, state, type="answer", choice_index=wrong).state
+    state = act(game_map, state, type="select_target", enemy_slot=0).state
+    assert state.battle.current().slot == 0
+    state = act(game_map, state, type="select_target", enemy_slot=2).state
+    with pytest.raises(GameRuleError) as err:
+        act(game_map, state, type="answer", choice_index=wrong)
+    assert err.value.code == "choice_already_tried"
+    # 고른 대상을 처치하면 남은 몬스터 중 순번이 빠른 몬스터로 넘어간다
+    result = answer(game_map, state)
+    assert result.events[-1] == {"type": "next_enemy", "enemySlot": 0, "questionId": state.battle.enemies[0].question_id}
+    state = result.state
+    with pytest.raises(GameRuleError) as err:
+        act(game_map, state, type="select_target", enemy_slot=2)
+    assert err.value.code == "invalid_target"
+    with pytest.raises(GameRuleError) as err:
+        act(game_map, state, type="answer", enemy_slot=1, choice_index=0)
+    assert err.value.code == "not_current_enemy"
+
+
+def test_select_target_requires_battle(small_map, fresh):
+    with pytest.raises(GameRuleError) as err:
+        act(small_map, fresh, type="select_target", enemy_slot=0)
+    assert err.value.code == "not_in_battle"

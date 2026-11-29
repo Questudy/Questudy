@@ -6,13 +6,11 @@
 
 from __future__ import annotations
 
+# Figma 최종 시안(04-3 전투)의 몬스터 세 종류. 화면은 kind로 그림(frontend/public/assets/monster-*.png)을 고른다.
 ENEMY_KINDS: tuple[tuple[str, str], ...] = (
-    ("slime", "슬라임"),
-    ("bat", "박쥐"),
-    ("mushroom", "버섯"),
-    ("golem", "골렘"),
-    ("ghost", "유령"),
-    ("owl", "부엉이"),
+    ("book", "책 괴물"),
+    ("pencil", "연필 벌레"),
+    ("bat", "종이 박쥐"),
 )
 
 ITEM_NAMES: dict[str, str] = {"recovery": "회복 물약", "pass": "PASS"}

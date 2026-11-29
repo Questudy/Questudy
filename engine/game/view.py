@@ -77,6 +77,7 @@ def build_snapshot(game_map: GameMap, state: PlayState) -> dict:
                 "description": node.description,
                 "concepts": node.concepts,
                 "monsterCount": node.monster_count,
+                "enemyKinds": node.enemy_kinds,
                 "failures": state.node_failures.get(node.id, 0),
                 "depth": node.depth,
                 "pages": list(node.pages) if node.pages else None,
