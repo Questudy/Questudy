@@ -4,7 +4,7 @@
 
 ## 목표와 현재 단계
 
-완성 목표는 여러 자료를 자료별 학습 영역으로 구성하고, 중앙에서 원하는 영역을 선택하여 탐험하는 경험이다. 첫 구현은 PDF 한 개로 문제 생성부터 전투 노드 하나와 결과 확인까지 연결한다. 현재 FastAPI와 Swagger UI에서 PDF 업로드, 페이지별 텍스트 추출, 원본 조회를 사용할 수 있다.
+사용자가 올린 학습 자료로 문제를 생성하고, 중앙 출발점에서 전방위 360° 타원형 연결망으로 확장되는 탐험 지도와 턴제 전투로 학습을 진행한다. 첫 구현은 PDF 한 개로 문제 생성부터 전투 노드 하나와 결과 확인까지 연결한다. 현재 FastAPI와 Swagger UI에서 PDF 업로드, 페이지별 텍스트 추출, 원본 조회를 사용할 수 있으며, 순수 지도 그래프·좌표 생성 모듈(`backend/map_generator.py`)이 구현되어 있다.
 
 ## 팀
 
@@ -99,7 +99,7 @@ QS-8은 오류 응답의 `code`로 실패를 구분하고 `message`를 보여준
 uv run --locked python -m pytest
 ```
 
-테스트는 샘플·상태 API, 문서 경로, PDF 업로드·추출·원본 조회, 제한과 실패 복구를 확인한다. FastAPI 앱은 `backend/main.py`, 자료 처리와 요청·응답 모델은 `backend/materials.py`, 관련 테스트는 `backend/tests/`에 있다.
+테스트는 샘플·상태 API, 문서 경로, PDF 업로드·추출·원본 조회, 문제 JSONL 검증, 타원형 탐험 지도 그래프·좌표 불변식을 확인한다. FastAPI 앱은 `backend/main.py`, 자료 처리와 요청·응답 모델은 `backend/materials.py`, 문제 검증은 `backend/question_validator.py`, 지도 그래프·좌표 생성은 `backend/map_generator.py`, 관련 테스트는 `backend/tests/`에 있다.
 
 ## 디렉터리
 
