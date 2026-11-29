@@ -4,7 +4,9 @@
 
 ## 목표와 현재 단계
 
-사용자가 올린 학습 자료로 문제를 생성하고, 중앙 출발점에서 전방위 360° 타원형 연결망으로 확장되는 탐험 지도와 턴제 전투로 학습을 진행한다. 첫 구현은 PDF 한 개로 문제 생성부터 전투 노드 하나와 결과 확인까지 연결한다. 현재 FastAPI와 Swagger UI에서 PDF 업로드, 페이지별 텍스트 추출, 원본 조회를 사용할 수 있으며, 순수 지도 그래프·좌표 생성 모듈(`backend/map_generator.py`)이 구현되어 있다.
+사용자가 올린 학습 자료로 문제를 생성하고, 중앙 출발점에서 전방위 360° 타원형 연결망으로 확장되는 탐험 지도와 턴제 전투로 학습을 진행한다. 첫 구현은 PDF 한 개로 문제 생성부터 전투 노드 하나와 결과 확인까지 연결한다.
+
+현재 제출용 화면(`frontend/`, Figma '04 · 최종 시안')에서 PDF 업로드 → 지도 설정 → AI 문제 생성 → 탐험 지도 → 전투 → 보상 → 결과까지 이어진다. 화면은 백엔드 한 곳(`backend/`, 포트 8000)만 호출하고, 백엔드는 자료 처리(QS-4), 문제 생성(QS-6), 게임 판정(`engine/`)을 연결한다.
 
 ## 팀
 
@@ -45,6 +47,18 @@ uv run --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 Swagger UI의 기본 JS·CSS는 외부 CDN에서 불러오므로 화면 로딩에 인터넷 연결이 필요하다. API 요청은 로컬 백엔드로 전달된다.
 
+## 화면 실행 (제출용 프론트)
+
+Node.js 22.12 이상이 필요하다. 백엔드를 먼저 켠 뒤(위 `dev-backend.bat` 또는 `uv run --locked python -m backend`) 다른 터미널에서 실행한다. Windows에서는 루트의 `dev-frontend.bat`을 더블클릭해도 된다.
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+<http://127.0.0.1:5173>을 연다. 개발 서버가 `/api` 요청을 `http://127.0.0.1:8000`으로 넘긴다(다른 주소면 `QS_BACKEND` 환경변수). AI 문제 생성은 ChatGPT 로그인(QS-6)이 필요하다. 로그인 정보는 Git에서 제외된 `.local/auth/chatgpt.json`에 평문으로 저장되어 백엔드를 다시 켜도 유지되고, 토큰이 만료되면 리프레시 토큰으로 갱신한다(실패하면 다시 로그인). 이 파일은 공유하지 않으며 `POST /api/auth/logout`으로 지운다. 로그인하지 않고 화면을 확인할 때는 지도 만들기 1단계 아래의 `개발용: 샘플 문제로 바로 만들기`(개발 서버에서만 보임)를 쓴다. 화면 구성과 검사 명령은 [frontend/README.md](frontend/README.md)에 있다.
+
 ## API 확인
 
 | 요청 | 결과 |
@@ -53,6 +67,12 @@ Swagger UI의 기본 JS·CSS는 외부 CDN에서 불러오므로 화면 로딩�
 | `POST /api/sample` | 문자열 검증 후 `200`, 앞뒤 공백을 제거한 메시지 반환 |
 | `POST /api/materials` | `multipart/form-data`의 `file` 필드로 PDF 한 개를 보내면 `201`과 페이지별 결과 반환 |
 | `GET /api/materials/{material_id}/source` | 보관한 원본 PDF 반환 (`application/pdf`). 없는 자료 ID는 `404 material_not_found` |
+| `POST /api/maps/generate` | 자료 ID·지도 이름·난이도(`easy`/`normal`/`hard`)로 지도 만들기 시작 (`202`, 작업 ID). LLM 2회 호출 |
+| `GET /api/maps/jobs/{job_id}` | 지도 만들기 진행 상태 (`reading`→`scope`→`questions`→`map`→`done` 또는 `failed`) |
+| `POST /api/maps/sample` | 샘플 문제(운영체제 24문제)로 지도 만들기. LLM 없이 화면 확인용 |
+| `GET /api/maps` · `PATCH`·`DELETE /api/maps/{id}` | 내 지도 목록, 이름 바꾸기·즐겨찾기, 삭제 |
+| `GET /api/maps/{id}` · `POST /api/maps/{id}/actions` | 지도 화면 상태, 행동(이동·대상 선택·답안·아이템·보상·탐험 종료) |
+| `GET /api/maps/{id}/result` | 탐험 결과 |
 | `GET /openapi.json` | 요청·응답 규격 |
 
 Swagger UI에서 `POST /api/sample` → `Try it out` → 본문 입력 → `Execute` 순서로 호출한다.
@@ -99,7 +119,7 @@ QS-8은 오류 응답의 `code`로 실패를 구분하고 `message`를 보여준
 uv run --locked python -m pytest
 ```
 
-테스트는 샘플·상태 API, 문서 경로, PDF 업로드·추출·원본 조회, 문제 JSONL 검증, 타원형 탐험 지도 그래프·좌표 불변식을 확인한다. FastAPI 앱은 `backend/main.py`, 자료 처리와 요청·응답 모델은 `backend/materials.py`, 문제 검증은 `backend/question_validator.py`, 지도 그래프·좌표 생성은 `backend/map_generator.py`, 관련 테스트는 `backend/tests/`에 있다.
+테스트는 샘플·상태 API, 문서 경로, PDF 업로드·추출·원본 조회, 문제 JSONL 검증, 타원형 탐험 지도 그래프·좌표 불변식, 지도 생성·플레이 API(`backend/tests/test_game_api.py`, LLM은 가짜 함수로 대체)를 확인한다. 엔진은 `uv run --locked python -m pytest engine/tests`, 화면은 `frontend`에서 `npm test`·`npm run build`로 검사한다. FastAPI 앱은 `backend/main.py`, 자료 처리와 요청·응답 모델은 `backend/materials.py`, 문제 검증은 `backend/question_validator.py`, 지도 생성·플레이 API는 `backend/game_api.py`, 지도 그래프·좌표 생성은 `backend/map_generator.py`, 관련 테스트는 `backend/tests/`에 있다.
 
 ## 디렉터리
 

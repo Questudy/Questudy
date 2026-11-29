@@ -10,6 +10,8 @@
   하나라도 클리어해야 들어간다 (합류 지점 포함). 클리어한 노드는 재전투 없이 통과한다. (기능 명세 F5)
 - 전투 (팀 결정 2026-11-29): 노드당 몬스터 2~3마리가 한 마리씩 차례로 문제를 낸다.
     지금 몬스터의 문제 출제 → 정답이면 그 몬스터 처치 → 다음 몬스터 문제 출제 → … → 모두 처치하면 승리
+    Figma 최종 시안(04-3)에 맞춰 플레이어가 살아 있는 몬스터 중 공격 대상을 바꿀 수 있다 (select_target,
+    오답 뒤에도 가능, 턴·피해 없음). 고르지 않으면 순번 순서대로 나온다. (팀 확인 필요)
     오답이면 플레이어 HP -1 (wrong_answer_damage), 같은 몬스터의 같은 문제에 다시 답한다. 반격은 없다.
 - 아이템 사용과 문제 오류 제외는 턴을 쓰지 않고 피해도 없다. PASS·오류 제외는 지금 몬스터에 적용되어
   다음 몬스터로 넘어가며, 정답과 따로 기록한다.
@@ -48,6 +50,7 @@ from .actions import (
     EndReviewAction,
     ExcludeQuestionAction,
     MoveAction,
+    SelectTargetAction,
     StartReviewAction,
     UseItemAction,
     parse_action,
@@ -112,6 +115,7 @@ def apply_action(game_map: GameMap, state: PlayState, action: Action | dict) -> 
     turn = _Turn(game_map, state.model_copy(deep=True))
     handler = {
         MoveAction: turn.move,
+        SelectTargetAction: turn.select_target,
         AnswerAction: turn.answer,
         UseItemAction: turn.use_item,
         ExcludeQuestionAction: turn.exclude_question,
@@ -229,6 +233,7 @@ class _Turn:
 
     def next_or_victory(self, battle: Battle) -> None:
         """지금 몬스터가 빠진 뒤: 다음 몬스터가 문제를 내거나, 남은 몬스터가 없으면 승리."""
+        battle.target_slot = None
         nxt = battle.current()
         if nxt is None:
             self.victory(battle)
@@ -281,6 +286,17 @@ class _Turn:
         )
         if not enemies:  # 남은 문제가 없으면 (정상 흐름에서는 생기지 않음) 바로 클리어
             self.victory(battle)
+
+    def select_target(self, action: SelectTargetAction) -> None:
+        """공격 대상(문제를 풀 몬스터) 바꾸기. 턴을 쓰지 않고 피해도 없다. 고른 오답 기록은 문제별로 남는다."""
+        battle = self.require_battle()
+        enemy = battle.enemy(action.enemy_slot)
+        if enemy is None or enemy.status != EnemyStatus.ALIVE:
+            raise GameRuleError("invalid_target", "이미 쓰러졌거나 없는 몬스터예요.")
+        if battle.current() is enemy:
+            return
+        battle.target_slot = enemy.slot
+        self.emit("target_selected", enemySlot=enemy.slot, questionId=enemy.question_id)
 
     def answer(self, action: AnswerAction) -> None:
         if self.state.review:

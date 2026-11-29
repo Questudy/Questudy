@@ -1,6 +1,7 @@
 """플레이어 행동. 프론트 요청 본문을 그대로 `parse_action()`에 넘길 수 있다.
 
     {"type": "move", "node_id": "a1-2"}
+    {"type": "select_target", "enemy_slot": 1}       # 전투: 공격할(문제를 풀) 몬스터 고르기. 턴을 쓰지 않는다
     {"type": "answer", "choice_index": 2}            # 전투: 지금 몬스터의 문제 / 복기: 지금 문제
     {"type": "use_item", "item": "recovery"}
     {"type": "use_item", "item": "pass"}             # 지금 몬스터의 문제를 넘긴다
@@ -29,6 +30,11 @@ class _Action(BaseModel):
 class MoveAction(_Action):
     type: Literal["move"] = "move"
     node_id: str
+
+
+class SelectTargetAction(_Action):
+    type: Literal["select_target"] = "select_target"
+    enemy_slot: int
 
 
 class AnswerAction(_Action):
@@ -69,7 +75,7 @@ class EndExplorationAction(_Action):
 
 
 Action = Annotated[
-    MoveAction | AnswerAction | UseItemAction | ExcludeQuestionAction | ClaimRewardAction | StartReviewAction | EndReviewAction | EndExplorationAction,
+    MoveAction | SelectTargetAction | AnswerAction | UseItemAction | ExcludeQuestionAction | ClaimRewardAction | StartReviewAction | EndReviewAction | EndExplorationAction,
     Field(discriminator="type"),
 ]
 
