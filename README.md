@@ -47,7 +47,11 @@ uv run --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 Swagger UI의 기본 JS·CSS는 외부 CDN에서 불러오므로 화면 로딩에 인터넷 연결이 필요하다. API 요청은 로컬 백엔드로 전달된다.
 
-## 화면 실행 (제출용 프론트)
+## 한 번에 켜기
+
+Windows에서는 루트의 `start-questudy.bat`을 더블클릭한다. 화면을 빌드(`frontend/dist`)한 뒤 백엔드 하나로 화면과 API를 함께 열고, 브라우저에서 <http://127.0.0.1:8000>이 열린다. uv와 Node.js 22.12 이상이 필요하다. 화면을 고치며 개발할 때는 아래처럼 따로 켠다.
+
+## 화면 실행 (제출용 프론트, 개발용)
 
 Node.js 22.12 이상이 필요하다. 백엔드를 먼저 켠 뒤(위 `dev-backend.bat` 또는 `uv run --locked python -m backend`) 다른 터미널에서 실행한다. Windows에서는 루트의 `dev-frontend.bat`을 더블클릭해도 된다.
 
@@ -57,7 +61,7 @@ npm ci
 npm run dev
 ```
 
-<http://127.0.0.1:5173>을 연다. 개발 서버가 `/api` 요청을 `http://127.0.0.1:8000`으로 넘긴다(다른 주소면 `QS_BACKEND` 환경변수). AI 문제 생성은 ChatGPT 로그인(QS-6)이 필요하다. 로그인 정보는 Git에서 제외된 `.local/auth/chatgpt.json`에 평문으로 저장되어 백엔드를 다시 켜도 유지되고, 토큰이 만료되면 리프레시 토큰으로 갱신한다(실패하면 다시 로그인). 이 파일은 공유하지 않으며 `POST /api/auth/logout`으로 지운다. 로그인하지 않고 화면을 확인할 때는 지도 만들기 1단계 아래의 `개발용: 샘플 문제로 바로 만들기`(개발 서버에서만 보임)를 쓴다. 화면 구성과 검사 명령은 [frontend/README.md](frontend/README.md)에 있다.
+<http://127.0.0.1:5173>을 연다. 빌드한 화면(`frontend/dist`)이 있으면 백엔드 주소 `/`에서도 화면이 열린다(없으면 Swagger UI로 이동). 개발 서버가 `/api` 요청을 `http://127.0.0.1:8000`으로 넘긴다(다른 주소면 `QS_BACKEND` 환경변수). AI 문제 생성은 ChatGPT 로그인(QS-6)이 필요하다. 로그인 정보는 Git에서 제외된 `.local/auth/chatgpt.json`에 평문으로 저장되어 백엔드를 다시 켜도 유지되고, 토큰이 만료되면 리프레시 토큰으로 갱신한다(실패하면 다시 로그인). 이 파일은 공유하지 않으며 `POST /api/auth/logout`으로 지운다. 문제를 만들 모델과 로그인·로그아웃은 화면의 `설정`에서 바꾼다. 로그인하지 않고 화면을 확인할 때는 지도 만들기 1단계 아래의 `개발용: 샘플 문제로 바로 만들기`(개발 서버에서만 보임)를 쓴다. 화면 구성과 검사 명령은 [frontend/README.md](frontend/README.md)에 있다.
 
 ## API 확인
 
@@ -68,12 +72,13 @@ npm run dev
 | `POST /api/materials` | `multipart/form-data`의 `file` 필드로 PDF 한 개를 보내면 `201`과 페이지별 결과 반환 |
 | `POST /api/materials/batch` | `files` 필드로 PDF 1~5개를 보내면 선택 순서로 합친 자료 ID와 파일별 시작 쪽을 반환. 파일마다 10 MiB·100쪽 이하이며 하나라도 실패하면 전체 요청을 거절 |
 | `GET /api/materials/{material_id}/source` | 보관한 원본 PDF 반환 (`application/pdf`). 없는 자료 ID는 `404 material_not_found` |
-| `POST /api/maps/generate` | 자료 ID·지도 이름·난이도(`easy`/`normal`/`hard`)로 지도 만들기 시작 (`202`, 작업 ID). LLM 2회 호출 |
-| `GET /api/maps/jobs/{job_id}` | 지도 만들기 진행 상태 (`reading`→`scope`→`questions`→`map`→`done` 또는 `failed`) |
+| `POST /api/maps/generate` | 자료 ID·지도 이름·난이도(`easy`/`normal`/`hard` = 하·중·상)로 지도 만들기 시작 (`202`, 작업 ID). 범위 산정 1회 + 쪽 묶음별 문제 생성을 동시에 요청 |
+| `GET /api/maps/jobs/{job_id}` | 지도 만들기 진행 상태 (`reading`→`scope`→`questions`→`map`→`done` 또는 `failed`, 만든 문제 수 `questions_done`). `.local/jobs/`에 저장되어 화면을 떠났다 와도 이어서 본다 |
 | `POST /api/maps/sample` | 샘플 문제(운영체제 24문제)로 지도 만들기. LLM 없이 화면 확인용 |
 | `GET /api/maps` · `PATCH`·`DELETE /api/maps/{id}` | 내 지도 목록, 이름 바꾸기·즐겨찾기, 삭제 |
 | `GET /api/maps/{id}` · `POST /api/maps/{id}/actions` | 지도 화면 상태, 행동(이동·대상 선택·답안·아이템·보상·탐험 종료) |
-| `GET /api/maps/{id}/result` | 탐험 결과 |
+| `GET /api/maps/{id}/result` · `GET /api/maps/{id}/wrong-note` | 탐험 결과(플레이 시간 포함), 클리어한 노드의 오답 노트 |
+| `GET /api/auth/status` · `PUT /api/auth/model` | 로그인 상태·모델 목록, 문제를 만들 모델 고르기 |
 | `GET /openapi.json` | 요청·응답 규격 |
 
 Swagger UI에서 `POST /api/sample` → `Try it out` → 본문 입력 → `Execute` 순서로 호출한다.
@@ -120,7 +125,7 @@ QS-8은 오류 응답의 `code`로 실패를 구분하고 `message`를 보여준
 uv run --locked python -m pytest
 ```
 
-테스트는 샘플·상태 API, 문서 경로, PDF 업로드·추출·원본 조회, 문제 JSONL 검증, 타원형 탐험 지도 그래프·좌표 불변식, 지도 생성·플레이 API(`backend/tests/test_game_api.py`, LLM은 가짜 함수로 대체)를 확인한다. 엔진은 `uv run --locked python -m pytest engine/tests`, 화면은 `frontend`에서 `npm test`·`npm run build`로 검사한다. FastAPI 앱은 `backend/main.py`, 자료 처리와 요청·응답 모델은 `backend/materials.py`, 문제 검증은 `backend/question_validator.py`, 지도 생성·플레이 API는 `backend/game_api.py`, 지도 그래프·좌표 생성은 `backend/map_generator.py`, 관련 테스트는 `backend/tests/`에 있다.
+테스트는 샘플·상태 API, 문서 경로, PDF 업로드·추출·원본 조회, 문제 JSONL 검증, 타원형 탐험 지도 그래프·좌표 불변식, 지도 생성·플레이 API(`backend/tests/test_game_api.py`, LLM은 가짜 함수로 대체)를 확인한다. `testpaths`에 `backend/tests`·`engine/tests`·`tests/integration`(업로드부터 결과·복기·삭제까지 API로 잇는 통합 테스트)이 모두 들어 있다. 화면은 `frontend`에서 `npm test`·`npm run build`로 검사한다. 문제 생성의 묶음 요청·문제별 검사·발췌 맞추기는 `backend/generation.py`에 있다. FastAPI 앱은 `backend/main.py`, 자료 처리와 요청·응답 모델은 `backend/materials.py`, 문제 검증은 `backend/question_validator.py`, 지도 생성·플레이 API는 `backend/game_api.py`, 지도 그래프·좌표 생성은 `backend/map_generator.py`, 관련 테스트는 `backend/tests/`에 있다.
 
 ## 디렉터리
 

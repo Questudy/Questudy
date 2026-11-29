@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["backend/tests"]
+testpaths = ["backend/tests", "engine/tests", "tests/integration"]
 
 [dependency-groups]
 dev = [
